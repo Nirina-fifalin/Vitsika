@@ -1,6 +1,7 @@
 #pragma once
 #include "world/WorldGrid.h"
 #include "world/RoomTemplates.h"
+#include <vector>
 
 // Une salle posée sur la carte
 struct PlacedRoom
@@ -46,4 +47,13 @@ inline void placeRoom(WorldGrid& world, const RoomTemplate& room,
             if (room.shape[ry][rx] == '.') continue;
             world.at(originX + rx, originY + ry).digOrder = 1;
         }
+}
+
+// Nombre de salles d'un type donné déjà posées
+inline int countRooms(const std::vector<PlacedRoom>& rooms, RoomType type)
+{
+    int n = 0;
+    for (const PlacedRoom& r : rooms)
+        if (r.type == type) ++n;
+    return n;
 }

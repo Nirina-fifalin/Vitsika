@@ -17,6 +17,7 @@ struct RoomTemplate
 {
     RoomType                 type;
     const char* name;
+    int                      maxCount;
     std::vector<std::string> shape;
 
     int width()  const { return (int)shape[0].size(); }
@@ -36,7 +37,7 @@ inline const std::vector<RoomTemplate>& roomTemplates()
 {
     static const std::vector<RoomTemplate> templates =
     {
-        { RoomType::RoyalChamber, "Chambre royale", {
+        { RoomType::RoyalChamber, "Chambre royale", 1, {
             "........#E##........",
             ".....##########.....",
             "..################..",
@@ -46,7 +47,7 @@ inline const std::vector<RoomTemplate>& roomTemplates()
             ".##################.",
             "...##############...",
         }},
-        { RoomType::Granary, "Grenier", {
+        { RoomType::Granary, "Grenier", -1, {
             "....####E###....",
             "..############..",
             ".##############.",
@@ -55,7 +56,7 @@ inline const std::vector<RoomTemplate>& roomTemplates()
             ".##############.",
             "..############..",
         }},
-        { RoomType::Brood, "Couvain", {
+        { RoomType::Brood, "Couvain", -1, {
             "...###E##...",
             ".##########.",
             "############",
@@ -63,7 +64,7 @@ inline const std::vector<RoomTemplate>& roomTemplates()
             ".##########.",
             "...######...",
         }},
-        { RoomType::Cistern, "Citerne", {
+        { RoomType::Cistern, "Citerne", -1, {
             "....E#....",
             "...####...",
             ".########.",

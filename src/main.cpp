@@ -7,6 +7,7 @@
 #include "world/RoomPlacement.h"
 #include <vector>
 #include "world/Pathfinding.h"
+#include <climits>
 
 constexpr int VIRTUAL_W = 480;
 constexpr int VIRTUAL_H = 270;
@@ -35,7 +36,14 @@ int main()
     const float CAM_SPEED = 200.0f; // cellules par seconde
 
     int selectedRoom = -1; // -1 = aucune salle sélectionnée
+
     std::vector<PlacedRoom> rooms; // salles posées par le joueur
+
+    // Aperçu du couloir (recalculé seulement quand le fantôme bouge)
+    std::vector<int> previewPath;
+    int lastOriginX = INT_MIN;
+    int lastOriginY = INT_MIN;
+    int lastRoom = -1;
 
     while (!WindowShouldClose())
     {
@@ -78,39 +86,70 @@ int main()
         // --- Position et validité du fantôme (en coordonnées de la carte) ---
         int  originCellX = 0;
         int  originCellY = 0;
-        bool placementOk = false;
+        bool placementOk = false; bool limitReached = false;
         if (selectedRoom >= 0)
         {
             const RoomTemplate& room = roomTemplates()[selectedRoom];
             originCellX = cellX - room.width() / 2;
             originCellY = cellY - room.height() / 2;
             placementOk = canPlaceRoom(world, room, originCellX, originCellY);
+
+            // Limite du nombre de salles de ce type
+            limitReached = room.maxCount >= 0 && countRooms(rooms, room.type) >= room.maxCount;
+            if (limitReached) placementOk = false;
+        }
+
+        // --- Aperçu du couloir ---
+        if (selectedRoom >= 0)
+        {
+            bool moved = (originCellX != lastOriginX || originCellY != lastOriginY
+                || selectedRoom != lastRoom);
+            if (moved)
+            {
+                previewPath.clear();
+                if (placementOk)
+                {
+                    int ex = 0, ey = 0;
+                    roomTemplates()[selectedRoom].findEntrance(ex, ey);
+                    previewPath = findCorridor(world, originCellX + ex, originCellY + ey);
+                }
+                lastOriginX = originCellX;
+                lastOriginY = originCellY;
+                lastRoom = selectedRoom;
+            }
+            // Aucun chemin possible = placement invalide
+            if (previewPath.empty()) placementOk = false;
+        }
+        else
+        {
+            previewPath.clear();
+            lastRoom = -1;
         }
 
         // --- Pose de la salle + couloir au clic gauche ---
         if (selectedRoom >= 0 && placementOk && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
         {
             const RoomTemplate& room = roomTemplates()[selectedRoom];
+            placeRoom(world, room, originCellX, originCellY);
+            markCorridor(world, previewPath);
+            rooms.push_back({ room.type, originCellX, originCellY });
+            terrain.rebuild(world);
 
-            int ex = 0, ey = 0;
-            room.findEntrance(ex, ey);
-
-            // Chemin depuis l'entrée de la salle vers le réseau existant
-            std::vector<int> corridor = findCorridor(world, originCellX + ex, originCellY + ey);
-
-            if (!corridor.empty())
-            {
-                placeRoom(world, room, originCellX, originCellY);
-                markCorridor(world, corridor);
-                rooms.push_back({ room.type, originCellX, originCellY });
-                terrain.rebuild(world);
-            }
+            lastRoom = -1;   // le terrain a changé : forcer un nouveau calcul de l'aperçu
         }
 
         // --- Dessin dans le canvas 480x270 ---
         BeginTextureMode(canvas);
         ClearBackground(BLACK);
         terrain.draw((int)camX, (int)camY, VIRTUAL_W, VIRTUAL_H);
+
+        // Aperçu du couloir (1 cellule de large, en jaune)
+        for (int idx : previewPath)
+        {
+            int px = idx % world.width() - (int)camX;
+            int py = idx / world.width() - (int)camY;
+            DrawPixel(px, py, Color{ 255, 220, 0, 170 });
+        }
 
         // Fantôme de la salle sélectionnée (vert = valide, rouge = invalide)
         if (selectedRoom >= 0)
@@ -135,6 +174,8 @@ int main()
         const char* roomName = (selectedRoom >= 0) ? roomTemplates()[selectedRoom].name : "aucune";
         DrawText(TextFormat("Cellule : %d, %d   Salle : %s   Posees : %d",
             cellX, cellY, roomName, (int)rooms.size()), 4, 4, 10, WHITE);
+        if (limitReached)
+            DrawText("Limite atteinte pour cette salle", 4, 16, 10, Color{ 255, 120, 120, 255 });
         EndTextureMode();
 
         // --- Affichage du canvas agrandi dans la fenêtre ---
