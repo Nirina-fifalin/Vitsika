@@ -20,6 +20,7 @@ int main()
     InitWindow(1280, 720, "Vitsika");
     SetWindowMinSize(480, 270);
     ToggleBorderlessWindowed(); // démarrage en plein écran (F11 pour revenir en fenêtre)
+    loadWorkerTexture();   // les textures se créent après InitWindow
 
     // --- Monde ---
     WorldGrid world(3600, 1800);
@@ -311,6 +312,7 @@ int main()
 
     terrain.unload();
     UnloadRenderTexture(canvas);
+    unloadWorkerTexture();
     CloseWindow();
     return 0;
 }

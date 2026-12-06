@@ -1,50 +1,44 @@
 #pragma once
 #include "raylib.h"
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 #include "world/WorldGrid.h"
 #include "entities/Queen.h"   // pour spriteColor (même code couleur)
 
-// Orientation : f = direction d'avance, g = côté de la surface (les pattes)
+// Orientation logique : f = direction d'avance, g = côté de la surface (les pattes)
 struct Orient
 {
     int fx = 1, fy = 0;
     int gx = 0, gy = 1;
-    bool operator==(const Orient& o) const
-    {
-        return fx == o.fx && fy == o.fy && gx == o.gx && gy == o.gy;
-    }
 };
 
 // Une ouvrière
 struct Worker
 {
     int    x = 0, y = 0;         // cellule des pieds
-    Orient o;                    // orientation réelle
-    Orient shown;                // orientation affichée (stabilisée)
-    Orient candidate;            // orientation en attente d'être affichée
-    int    stable = 0;           // nombre de pas avec la même orientation
+    Orient o;                    // orientation logique (pour se déplacer)
+    float  angle = 0.0f;         // angle affiché en degrés (lissé)
     float  progress = 0.0f;     // fraction de pas accumulée
     float  turnTimer = 3.0f;     // temps avant le prochain demi-tour aléatoire
+    bool   canClimb  = false;    // grimper aux murs : seulement pour une tâche (plus tard)
 };
 
 constexpr float WORKER_SPEED = 12.0f;   // pas par seconde
 
-// Crée une ouvrière posée au sol, tournée vers la droite (dir = 1) ou la gauche (dir = -1)
 inline Worker makeWorker(int x, int y, int dir, float turnTimer)
 {
     Worker w;
     w.x = x;
     w.y = y;
     w.o = Orient{ dir, 0, 0, 1 };
-    w.shown = w.o;
-    w.candidate = w.o;
     w.turnTimer = turnTimer;
     return w;
 }
 
-// Sprite de l'ouvrière, tournée vers la droite, pattes en bas (12 x 7)
+// ---------- Sprite -> texture (créée une seule fois) ----------
+
 inline const std::vector<std::string>& workerSprite()
 {
     static const std::vector<std::string> sprite =
@@ -60,7 +54,33 @@ inline const std::vector<std::string>& workerSprite()
     return sprite;
 }
 
-// Cellule vide (on peut s'y trouver)
+inline Texture2D& workerTexture()
+{
+    static Texture2D tex{};
+    return tex;
+}
+
+// À appeler après InitWindow
+inline void loadWorkerTexture()
+{
+    const std::vector<std::string>& spr = workerSprite();
+    Image img = GenImageColor((int)spr[0].size(), (int)spr.size(), BLANK);
+    for (int ry = 0; ry < (int)spr.size(); ++ry)
+        for (int rx = 0; rx < (int)spr[0].size(); ++rx)
+            if (spr[ry][rx] != '.') ImageDrawPixel(&img, rx, ry, spriteColor(spr[ry][rx]));
+    workerTexture() = LoadTextureFromImage(img);
+    UnloadImage(img);
+    SetTextureFilter(workerTexture(), TEXTURE_FILTER_POINT);
+}
+
+// À appeler avant CloseWindow
+inline void unloadWorkerTexture()
+{
+    UnloadTexture(workerTexture());
+}
+
+// ---------- Déplacement le long des surfaces ----------
+
 inline bool isOpenCell(const WorldGrid& world, int x, int y)
 {
     if (!world.inBounds(x, y)) return false;
@@ -68,16 +88,41 @@ inline bool isOpenCell(const WorldGrid& world, int x, int y)
     return t == CellType::TunnelAir || t == CellType::Cave || t == CellType::Sky;
 }
 
-// Un pas le long de la surface
+// Cellule praticable : vide, avec un sol solide juste en dessous
+inline bool isStandable(const WorldGrid& world, int x, int y)
+{
+    return isOpenCell(world, x, y) && !isOpenCell(world, x, y + 1);
+}
+
 inline void stepWorker(Worker& w, const WorldGrid& world)
 {
     Orient& o = w.o;
+
+    // Promenade sans tâche : on reste au sol (petites marches autorisées, pas de mur)
+    if (!w.canClimb && o.gy == 1)
+    {
+        int tx = w.x + o.fx;
+        const int steps[5] = { 0, -1, 1, -2, 2 };   // tout droit, puis marches de 1 ou 2
+        for (int d : steps)
+        {
+            int ny = w.y + d;
+            // La tête (5 cellules devant, un peu en hauteur) doit avoir de la place
+            bool headRoom = isOpenCell(world, tx + o.fx * 5, ny - 2);
+            if (isStandable(world, tx, ny) && headRoom) { w.x = tx; w.y = ny; return; }
+        }
+        o.fx = -o.fx;                               // mur ou trou : demi-tour
+        return;
+    }
+
     int ax = w.x + o.fx, ay = w.y + o.fy;          // case devant
 
     // 1. Coin intérieur : le mur devant devient la nouvelle surface
     if (!isOpenCell(world, ax, ay))
     {
-        int nfx = -o.gx, nfy = -o.gy;              // on s'éloigne de l'ancienne surface
+        // Nouvelle surface = la case devant (g = f). Si elle est au-dessus : plafond interdit
+        if (o.fy < 0) { o.fx = -o.fx; o.fy = -o.fy; return; }   // demi-tour
+
+        int nfx = -o.gx, nfy = -o.gy;
         o.gx = o.fx;  o.gy = o.fy;
         o.fx = nfx;   o.fy = nfy;
         return;
@@ -87,15 +132,53 @@ inline void stepWorker(Worker& w, const WorldGrid& world)
     int bx = ax + o.gx, by = ay + o.gy;
     if (isOpenCell(world, bx, by))
     {
+        // Nouvelle surface = derrière (g = -f). Si elle est au-dessus : plafond interdit
+        if (-o.fy < 0) { o.fx = -o.fx; o.fy = -o.fy; return; }   // demi-tour
+
         w.x = bx;  w.y = by;
-        int nfx = o.gx, nfy = o.gy;                // on longe le bord vers "le bas"
-        o.gx = -o.fx; o.gy = -o.fy;                // la surface est maintenant derrière
+        int nfx = o.gx, nfy = o.gy;
+        o.gx = -o.fx; o.gy = -o.fy;
         o.fx = nfx;   o.fy = nfy;
         return;
     }
 
     // 3. Tout droit
     w.x = ax;  w.y = ay;
+}
+
+// Angle de la surface autour de (x, y) : moyenne des cellules solides voisines.
+// 0° = sol, -90° = mur à droite, 90° = mur à gauche, 180° = plafond
+inline float surfaceAngle(const WorldGrid& world, int x, int y, float fallback)
+{
+    const int R = 3;
+    float sx = 0.0f, sy = 0.0f;
+    for (int dy = -R; dy <= R; ++dy)
+        for (int dx = -R; dx <= R; ++dx)
+            if (dx * dx + dy * dy <= R * R && !isOpenCell(world, x + dx, y + dy))
+            {
+                sx += (float)dx;
+                sy += (float)dy;
+            }
+    if (sx == 0.0f && sy == 0.0f) return fallback;
+    return std::atan2(sy, sx) * RAD2DEG - 90.0f;
+}
+
+// Rangée du sol la plus proche de y dans la colonne x
+inline int floorYNear(const WorldGrid& world, int x, int y)
+{
+    const int steps[7] = { 0, -1, 1, -2, 2, -3, 3 };
+    for (int d : steps)
+        if (isStandable(world, x, y + d)) return y + d;
+    return y;
+}
+
+// Pente du sol sous l'ouvrière (en degrés, limitée à +/- 35)
+inline float floorSlopeAngle(const WorldGrid& world, int x, int y)
+{
+    int yl = floorYNear(world, x - 3, y);
+    int yr = floorYNear(world, x + 3, y);
+    float a = std::atan2((float)(yr - yl), 6.0f) * RAD2DEG;
+    return std::clamp(a, -35.0f, 35.0f);
 }
 
 inline void updateWorker(Worker& w, const WorldGrid& world, float dt)
@@ -115,42 +198,32 @@ inline void updateWorker(Worker& w, const WorldGrid& world, float dt)
     {
         stepWorker(w, world);
         w.progress -= 1.0f;
-
-        // Stabilisation de l'orientation affichée (anti-scintillement)
-        if (w.o == w.candidate) ++w.stable;
-        else { w.candidate = w.o; w.stable = 1; }
-        if (w.stable >= 3) w.shown = w.candidate;
     }
+
+    // L'angle affiché rejoint en douceur l'angle de la surface
+    // Au sol (promenade) : on suit seulement la pente du sol, pas les murs voisins
+    float target = (!w.canClimb && w.o.gy == 1)
+                 ? floorSlopeAngle(world, w.x, w.y)
+                 : surfaceAngle(world, w.x, w.y, w.angle);
+    float diff = target - w.angle;
+    while (diff > 180.0f) diff -= 360.0f;   // toujours tourner par le plus court chemin
+    while (diff < -180.0f) diff += 360.0f;
+    w.angle += diff * std::min(1.0f, dt * 12.0f);
 }
 
-// Dessine une ouvrière, tournée selon son orientation affichée
+// ---------- Dessin ----------
+
 inline void drawWorker(const Worker& w, int camX, int camY, float light)
 {
-    const std::vector<std::string>& spr = workerSprite();
-    const int h = (int)spr.size();
-    const int wd = (int)spr[0].size();
-    const int cx = wd / 2;      // milieu du corps
-    const int cy = h - 1;       // rangée des pieds
-    const Orient& o = w.shown;
+    const Texture2D& tex = workerTexture();
 
-    const float f = std::max(light, 0.35f);   // toujours lisible
+    // Sens de la fourmi : f x g = +1 (comme le sprite) ou -1 (retourné)
+    bool flip = (w.o.fx * w.o.gy - w.o.fy * w.o.gx) < 0;
 
-    for (int ry = 0; ry < h; ++ry)
-        for (int rx = 0; rx < wd; ++rx)
-        {
-            char ch = spr[ry][rx];
-            if (ch == '.') continue;
+    Rectangle src{ 0, 0, flip ? -(float)tex.width : (float)tex.width, (float)tex.height };
+    Rectangle dst{ w.x - camX + 0.5f, w.y - camY + 0.5f, (float)tex.width, (float)tex.height };
+    Vector2   origin{ tex.width / 2.0f, tex.height - 0.5f };   // pivot = pieds
 
-            // (u, v) : position par rapport aux pieds, u le long du corps, v vers les pattes
-            int u = rx - cx;
-            int v = ry - cy;
-
-            // Monde = pieds + u * f + v * g  (rotation et retournement automatiques)
-            int px = w.x + u * o.fx + v * o.gx - camX;
-            int py = w.y + u * o.fy + v * o.gy - camY;
-
-            Color c = spriteColor(ch);
-            DrawPixel(px, py, Color{ (unsigned char)(c.r * f), (unsigned char)(c.g * f),
-                                     (unsigned char)(c.b * f), 255 });
-        }
+    unsigned char l = (unsigned char)(std::max(light, 0.35f) * 255.0f);   // toujours lisible
+    DrawTexturePro(tex, src, dst, origin, w.angle, Color{ l, l, l, 255 });
 }
