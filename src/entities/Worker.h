@@ -5,7 +5,9 @@
 #include <string>
 #include <vector>
 #include "world/WorldGrid.h"
-#include "entities/Queen.h"   // pour spriteColor (même code couleur)
+#include "entities/Queen.h"
+#include <queue>
+#include <utility>
 
 // Orientation logique : f = direction d'avance, g = côté de la surface (les pattes)
 struct Orient
@@ -22,7 +24,11 @@ struct Worker
     float  angle = 0.0f;         // angle affiché en degrés (lissé)
     float  progress = 0.0f;     // fraction de pas accumulée
     float  turnTimer = 3.0f;     // temps avant le prochain demi-tour aléatoire
-    bool   canClimb  = false;    // grimper aux murs : seulement pour une tâche (plus tard)
+    bool   canClimb  = false;    // grimper aux murs : seulement pour une tâche
+    bool   hasTarget = false;  // a-t-elle un front de taille à creuser ?
+    int    targetX = 0;      // cellule à creuser
+    int    targetY = 0;
+    float  searchTimer = 0.0f;   // délai avant la prochaine recherche de travail
 };
 
 constexpr float WORKER_SPEED = 12.0f;   // pas par seconde
@@ -181,8 +187,83 @@ inline float floorSlopeAngle(const WorldGrid& world, int x, int y)
     return std::clamp(a, -35.0f, 35.0f);
 }
 
+// ---------- Recherche de travail ----------
+
+// Cellule de galerie : vide et souterraine (pas le ciel)
+inline bool isTunnelCell(const WorldGrid& world, int x, int y)
+{
+    if (!world.inBounds(x, y)) return false;
+    CellType t = world.at(x, y).type;
+    return t == CellType::TunnelAir || t == CellType::Cave;
+}
+
+// Front de taille : cellule prévue, creusable, qui touche une galerie
+inline bool isDigFront(const WorldGrid& world, int x, int y)
+{
+    if (!world.inBounds(x, y)) return false;
+    const Cell& c = world.at(x, y);
+    if (c.digOrder == 0 || !isDiggable(c.type)) return false;
+    return isTunnelCell(world, x + 1, y) || isTunnelCell(world, x - 1, y)
+        || isTunnelCell(world, x, y + 1) || isTunnelCell(world, x, y - 1);
+}
+
+// Parcours en largeur dans les galeries depuis (sx, sy) :
+// renvoie le front de taille le plus proche en suivant les galeries
+inline bool findDigTarget(const WorldGrid& world, int sx, int sy, int& tx, int& ty)
+{
+    const int R = 200;               // rayon de recherche
+    const int S = 2 * R + 1;         // taille de la zone explorée
+    std::vector<uint8_t> seen(S * S, 0);
+
+    std::queue<std::pair<int, int>> q;
+    q.push({ sx, sy });
+    seen[R * S + R] = 1;
+
+    const int dx[4] = { 1, -1, 0,  0 };
+    const int dy[4] = { 0,  0, 1, -1 };
+
+    while (!q.empty())
+    {
+        auto [x, y] = q.front();
+        q.pop();
+
+        for (int i = 0; i < 4; ++i)
+        {
+            int nx = x + dx[i];
+            int ny = y + dy[i];
+
+            // Une voisine est un front de taille : c'est le plus proche
+            if (isDigFront(world, nx, ny)) { tx = nx; ty = ny; return true; }
+
+            // Sinon, on continue d'explorer les galeries
+            int lx = nx - sx + R, ly = ny - sy + R;
+            if (lx < 0 || ly < 0 || lx >= S || ly >= S) continue;
+            if (seen[ly * S + lx]) continue;
+            if (!isTunnelCell(world, nx, ny)) continue;
+
+            seen[ly * S + lx] = 1;
+            q.push({ nx, ny });
+        }
+    }
+    return false;   // aucun travail accessible
+}
+
 inline void updateWorker(Worker& w, const WorldGrid& world, float dt)
 {
+    // --- Travail : vérifier la cible actuelle, ou en chercher une ---
+    if (w.hasTarget && !isDigFront(world, w.targetX, w.targetY))
+        w.hasTarget = false;                  // déjà creusée ou annulée
+
+    if (!w.hasTarget)
+    {
+        w.searchTimer -= dt;
+        if (w.searchTimer <= 0.0f)
+        {
+            w.searchTimer = 0.5f;             // pas plus de 2 recherches par seconde
+            w.hasTarget = findDigTarget(world, w.x, w.y, w.targetX, w.targetY);
+        }
+    }
+
     // Demi-tour aléatoire de temps en temps
     w.turnTimer -= dt;
     if (w.turnTimer <= 0.0f)

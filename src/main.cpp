@@ -249,6 +249,16 @@ int main()
             drawWorker(w, (int)camX, (int)camY,
                 terrain.lightAt(w.x - w.o.gx * 3, w.y - w.o.gy * 3));
 
+        // DEBUG : trait jaune entre chaque ouvrière et son front de taille
+        for (const Worker& w : workers)
+        {
+            if (!w.hasTarget) continue;
+            int ax = w.x - (int)camX, ay = w.y - (int)camY - 3;
+            int bx = w.targetX - (int)camX, by = w.targetY - (int)camY;
+            DrawLine(ax, ay, bx, by, Color{ 255, 220, 0, 140 });
+            DrawRectangle(bx - 1, by - 1, 3, 3, Color{ 255, 220, 0, 255 });
+        }
+
         // Champignon luminescent (dessiné après l'obscurité pour briller dans le noir)
         {
             int px = mushX - (int)camX;
