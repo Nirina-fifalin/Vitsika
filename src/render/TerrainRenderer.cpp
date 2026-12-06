@@ -2,6 +2,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
+#include <queue>
+#include <utility>
 
 // Fonctions utilitaires visibles uniquement dans ce fichier
 namespace
@@ -106,34 +109,25 @@ namespace
     }
 
     // Couleur de la couche d'obscurité pour une cellule
-    Color darknessColor(const WorldGrid& world, int x, int y, int surfaceY,
-        const std::vector<LightSource>& lights)
+    // glow = lumière des champignons déjà propagée (0..1)
+    Color darknessColor(const WorldGrid& world, int x, int y, int surfaceY, float glow)
     {
         // 1. Lumière du jour : forte en surface, nulle en profondeur
         int depth = y - surfaceY;
         if (depth <= 0) return Color{ 0, 0, 0, 0 };   // ciel : aucune obscurité
         float sky = std::clamp(1.0f - (float)depth / LIGHT_FADE, 0.0f, 1.0f);
 
-        // 2. Lumière des champignons : forte au centre, nulle à la portée max
-        float glow = 0.0f;
-        for (const LightSource& l : lights)
-        {
-            float dx = (float)(x - l.x);
-            float dy = (float)(y - l.y);
-            float d = std::sqrt(dx * dx + dy * dy);
-            if (d < l.radius) glow = std::max(glow, 1.0f - d / l.radius);
-        }
         glow *= 0.8f;   // une lueur, pas un projecteur
 
-        // 3. On garde la plus forte, découpée en paliers
+        // 2. On garde la plus forte, découpée en paliers
         float light = std::max(sky, glow);
         light = std::floor(light * LIGHT_STEPS) / LIGHT_STEPS;
 
         unsigned char alpha = (unsigned char)((1.0f - light) * 255.0f);
         if (world.at(x, y).digOrder != 0) alpha = std::min(alpha, PLAN_MAX_DARK);
 
-        // Teinte bleu-vert là où la lueur du champignon domine
-        if (glow > sky) return Color{ 0, 28, 40, alpha };
+        // Teinte bleu-vert seulement si la lueur domine ET éclaire vraiment (corrige l'anneau)
+        if (light > 0.0f && glow > sky) return Color{ 0, 28, 40, alpha };
         return Color{ 8, 6, 12, alpha };
     }
 }
@@ -149,11 +143,13 @@ void TerrainRenderer::init(const WorldGrid& world)
 
     m_pixels.resize(world.width() * world.height());
     m_darkPixels.resize(world.width() * world.height());
+    m_glow.resize(world.width() * world.height());
     rebuild(world);
 }
 
 void TerrainRenderer::rebuild(const WorldGrid& world)
 {
+    computeGlow(world);
     const int W = world.width();
 
     // Surface de chaque colonne, calculée une seule fois
@@ -164,7 +160,7 @@ void TerrainRenderer::rebuild(const WorldGrid& world)
         for (int x = 0; x < W; ++x)
         {
             m_pixels[y * W + x] = cellColorAt(world, x, y);
-            m_darkPixels[y * W + x] = darknessColor(world, x, y, surface[x], m_lights);
+            m_darkPixels[y * W + x] = darknessColor(world, x, y, surface[x], m_glow[y * W + x] / 255.0f);
         }
 
     UpdateTexture(m_texture, m_pixels.data());
@@ -196,7 +192,7 @@ void TerrainRenderer::rebuildRegion(const WorldGrid& world, int x0, int y0, int 
         for (int x = x0; x <= x1; ++x)
         {
             Color col = cellColorAt(world, x, y);
-            Color dark = darknessColor(world, x, y, surface[x - x0], m_lights);
+            Color dark = darknessColor(world, x, y, surface[x - x0], m_glow[y * W + x] / 255.0f);
 
             m_pixels[y * W + x] = col;
             m_darkPixels[y * W + x] = dark;
@@ -226,4 +222,65 @@ void TerrainRenderer::unload()
 {
     UnloadTexture(m_texture);
     UnloadTexture(m_darkTexture);
+}
+
+// Propage la lumière de chaque champignon (Dijkstra local) :
+// facile dans l'air, difficile dans la terre
+void TerrainRenderer::computeGlow(const WorldGrid& world)
+{
+    std::fill(m_glow.begin(), m_glow.end(), 0);
+    const int W = world.width();
+
+    for (const LightSource& l : m_lights)
+    {
+        const int R = (int)l.radius;
+        const int size = 2 * R + 1;          // zone de calcul autour de la source
+        const int x0 = l.x - R;
+        const int y0 = l.y - R;
+
+        std::vector<float> dist(size * size, 1e9f);
+        using Node = std::pair<float, int>;  // (distance, index local)
+        std::priority_queue<Node, std::vector<Node>, std::greater<Node>> open;
+
+        const int start = R * size + R;      // la source est au centre de la zone
+        dist[start] = 0.0f;
+        open.push({ 0.0f, start });
+
+        const int   dx[8] = { 1, -1, 0,  0, 1,  1, -1, -1 };
+        const int   dy[8] = { 0,  0, 1, -1, 1, -1,  1, -1 };
+        const float diag[8] = { 1, 1, 1, 1, 1.41f, 1.41f, 1.41f, 1.41f };
+
+        while (!open.empty())
+        {
+            auto [d, li] = open.top();
+            open.pop();
+            if (d > dist[li]) continue;
+
+            int lx = li % size, ly = li / size;
+            int wx = x0 + lx, wy = y0 + ly;
+
+            // Éclaire cette cellule (on garde la plus forte lumière reçue)
+            uint8_t g = (uint8_t)((1.0f - d / l.radius) * 255.0f);
+            uint8_t& cell = m_glow[wy * W + wx];
+            cell = std::max(cell, g);
+
+            for (int i = 0; i < 8; ++i)
+            {
+                int nlx = lx + dx[i], nly = ly + dy[i];
+                int nwx = x0 + nlx, nwy = y0 + nly;
+                if (nlx < 0 || nly < 0 || nlx >= size || nly >= size) continue;
+                if (!world.inBounds(nwx, nwy)) continue;
+
+                // Air = 1, terre = 4 (la lumière s'y épuise vite)
+                float cost = isSolid(world.at(nwx, nwy).type) ? 4.0f : 1.0f;
+                float nd = d + cost * diag[i];
+                int   nli = nly * size + nlx;
+                if (nd < l.radius && nd < dist[nli])
+                {
+                    dist[nli] = nd;
+                    open.push({ nd, nli });
+                }
+            }
+        }
+    }
 }

@@ -2,6 +2,7 @@
 #include "raylib.h"
 #include <vector>
 #include "world/WorldGrid.h"
+#include <cstdint>
 
 // Source de lumière ponctuelle (champignon luminescent...)
 struct LightSource
@@ -33,4 +34,7 @@ private:
     std::vector<Color> m_darkPixels;
 
     std::vector<LightSource> m_lights;
+
+    std::vector<uint8_t> m_glow;          // lumière des champignons par cellule (0..255)
+    void computeGlow(const WorldGrid& world);
 };
