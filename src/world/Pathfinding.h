@@ -6,16 +6,8 @@
 #include <vector>
 #include "world/WorldGrid.h"
 
-// Coût pour creuser une cellule (-1 = infranchissable)
-inline int digCost(const Cell& c)
-{
-    switch (c.type)
-    {
-    case CellType::TopSoil: return 10;
-    case CellType::Clay:    return 30;
-    default:                return -1;   // roche, grotte...
-    }
-}
+constexpr int PATH_BLOCK = 3;   // taille d'un bloc de la grille simplifiée
+constexpr int CORRIDOR_RADIUS = 4;   // couloir de 2*4+1 = 9 cellules de large
 
 // Cellule où le couloir peut se raccorder au réseau existant
 inline bool isCorridorGoal(const Cell& c)
@@ -25,57 +17,85 @@ inline bool isCorridorGoal(const Cell& c)
         || c.digOrder != 0;               // une salle ou un couloir déjà prévu
 }
 
-// Dijkstra : chemin le moins coûteux de (startX, startY) vers le réseau.
-// Renvoie la liste des index de cellules du chemin (vide si aucun chemin).
+// Un bloc est une destination si l'une de ses 9 cellules en est une
+inline bool blockIsGoal(const WorldGrid& world, int bx, int by)
+{
+    for (int dy = 0; dy < PATH_BLOCK; ++dy)
+        for (int dx = 0; dx < PATH_BLOCK; ++dx)
+        {
+            int x = bx * PATH_BLOCK + dx;
+            int y = by * PATH_BLOCK + dy;
+            if (world.inBounds(x, y) && isCorridorGoal(world.at(x, y))) return true;
+        }
+    return false;
+}
+
+// Coût d'un bloc = coût de sa cellule centrale (-1 = infranchissable)
+inline int blockCost(const WorldGrid& world, int bx, int by)
+{
+    int x = bx * PATH_BLOCK + PATH_BLOCK / 2;
+    int y = by * PATH_BLOCK + PATH_BLOCK / 2;
+    if (!world.inBounds(x, y)) return -1;
+    return digCostOf(world.at(x, y).type);
+}
+
+// Dijkstra sur la grille de blocs, du point (startX, startY) vers le réseau.
+// Renvoie les index (dans la VRAIE grille) des centres des blocs du chemin.
 inline std::vector<int> findCorridor(const WorldGrid& world, int startX, int startY)
 {
-    const int W = world.width();
-    const int H = world.height();
+    const int BW = world.width() / PATH_BLOCK;
+    const int BH = world.height() / PATH_BLOCK;
 
-    std::vector<int> dist(W * H, INT_MAX);   // coût minimal connu pour chaque cellule
-    std::vector<int> parent(W * H, -1);      // d'où on vient pour l'atteindre
+    std::vector<int> dist(BW * BH, INT_MAX);
+    std::vector<int> parent(BW * BH, -1);
 
-    // File de priorité : la paire (coût, index) au plus petit coût sort en premier
-    using Node = std::pair<int, int>;
+    using Node = std::pair<int, int>;   // (coût, index du bloc)
     std::priority_queue<Node, std::vector<Node>, std::greater<Node>> open;
 
-    const int start = startY * W + startX;
+    const int start = (startY / PATH_BLOCK) * BW + (startX / PATH_BLOCK);
     dist[start] = 0;
     open.push({ 0, start });
 
-    // 8 directions : 4 droites (x10) puis 4 diagonales (x14)
     const int dx[8] = { 1, -1, 0,  0, 1,  1, -1, -1 };
     const int dy[8] = { 0,  0, 1, -1, 1, -1,  1, -1 };
     const int step[8] = { 10, 10, 10, 10, 14, 14, 14, 14 };
+
+    int expanded = 0;
+    const int MAX_EXPANDED = 200000;   // sécurité : on abandonne au-delà
 
     while (!open.empty())
     {
         auto [d, idx] = open.top();
         open.pop();
-        if (d > dist[idx]) continue;   // ancienne entrée, déjà améliorée
+        if (d > dist[idx]) continue;
+        if (++expanded > MAX_EXPANDED) return {};
 
-        int x = idx % W;
-        int y = idx / W;
+        int bx = idx % BW;
+        int by = idx / BW;
 
-        // Destination atteinte : on reconstruit le chemin en remontant les parents
-        if (idx != start && isCorridorGoal(world.at(x, y)))
+        // Destination atteinte : on reconstruit le chemin en cellules réelles
+        if (idx != start && blockIsGoal(world, bx, by))
         {
             std::vector<int> path;
-            for (int i = idx; i != -1; i = parent[i]) path.push_back(i);
+            for (int i = idx; i != -1; i = parent[i])
+            {
+                int cx = (i % BW) * PATH_BLOCK + PATH_BLOCK / 2;
+                int cy = (i / BW) * PATH_BLOCK + PATH_BLOCK / 2;
+                path.push_back(cy * world.width() + cx);
+            }
             return path;
         }
 
         for (int i = 0; i < 8; ++i)
         {
-            int nx = x + dx[i];
-            int ny = y + dy[i];
-            if (!world.inBounds(nx, ny)) continue;
+            int nbx = bx + dx[i];
+            int nby = by + dy[i];
+            if (nbx < 0 || nby < 0 || nbx >= BW || nby >= BH) continue;
 
-            const Cell& n = world.at(nx, ny);
-            int cost = isCorridorGoal(n) ? 0 : digCost(n);
-            if (cost < 0) continue;    // infranchissable
+            int cost = blockIsGoal(world, nbx, nby) ? 0 : blockCost(world, nbx, nby);
+            if (cost < 0) continue;
 
-            int nIdx = ny * W + nx;
+            int nIdx = nby * BW + nbx;
             int nd = d + cost * step[i] / 10;
             if (nd < dist[nIdx])
             {
@@ -88,7 +108,7 @@ inline std::vector<int> findCorridor(const WorldGrid& world, int startX, int sta
     return {};   // aucun chemin trouvé
 }
 
-// Marque le couloir à creuser, élargi à 3 cellules
+// Marque le couloir à creuser : carré de 9x9 autour de chaque point du chemin
 inline void markCorridor(WorldGrid& world, const std::vector<int>& path)
 {
     const int W = world.width();
@@ -96,15 +116,14 @@ inline void markCorridor(WorldGrid& world, const std::vector<int>& path)
     {
         int x = idx % W;
         int y = idx / W;
-        for (int oy = -1; oy <= 1; ++oy)
-            for (int ox = -1; ox <= 1; ++ox)
+        for (int oy = -CORRIDOR_RADIUS; oy <= CORRIDOR_RADIUS; ++oy)
+            for (int ox = -CORRIDOR_RADIUS; ox <= CORRIDOR_RADIUS; ++ox)
             {
                 int cx = x + ox;
                 int cy = y + oy;
                 if (!world.inBounds(cx, cy)) continue;
                 Cell& c = world.at(cx, cy);
-                if (c.type == CellType::TopSoil || c.type == CellType::Clay)
-                    c.digOrder = 1;
+                if (isDiggable(c.type)) c.digOrder = 1;
             }
     }
 }

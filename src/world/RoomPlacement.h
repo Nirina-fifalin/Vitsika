@@ -28,11 +28,12 @@ inline bool canPlaceRoom(const WorldGrid& world, const RoomTemplate& room,
             // Pas de chevauchement avec une salle déjà prévue
             if (world.at(x, y).digOrder != 0) return false;
 
-            // Seulement dans l'humus ou l'argile (ni ciel, ni roche, ni cavité)
-            if (t != CellType::TopSoil && t != CellType::Clay) return false;
+            // Seulement dans une terre creusable (ni ciel, ni pierre, ni roche, ni cavité)
+            if (!isDiggable(t)) return false;
 
             // La citerne doit être entièrement dans l'argile (imperméable)
-            if (room.type == RoomType::Cistern && t != CellType::Clay) return false;
+            if (room.type == RoomType::Cistern && t != CellType::Clay && t != CellType::DeepClay)
+                return false;
         }
     return true;
 }

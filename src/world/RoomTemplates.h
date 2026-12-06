@@ -17,11 +17,12 @@ struct RoomTemplate
 {
     RoomType                 type;
     const char* name;
-    int                      maxCount;
+    int                      maxCount;   // nombre maximum sur la carte (-1 = illimité)
     std::vector<std::string> shape;
 
     int width()  const { return (int)shape[0].size(); }
     int height() const { return (int)shape.size(); }
+
     // Trouve la position de l'entrée 'E' dans le gabarit
     bool findEntrance(int& ex, int& ey) const
     {
@@ -32,48 +33,44 @@ struct RoomTemplate
     }
 };
 
+// Génère une demi-ellipse de w x h cellules.
+//   bowl = false : DÔME    (sol plat en bas, plafond arrondi)
+//   bowl = true  : CUVETTE (haut plat, fond arrondi)
+inline std::vector<std::string> makeEllipseShape(int w, int h, bool bowl)
+{
+    std::vector<std::string> rows(h, std::string(w, '.'));
+
+    const float rx = w / 2.0f;                       // demi-largeur
+    const float ry = (float)h;                       // hauteur complète = demi-ellipse
+    const float cx = (w - 1) / 2.0f;                 // centre horizontal
+    const float cy = bowl ? -0.5f : (h - 0.5f);      // centre posé en haut ou en bas
+
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x)
+        {
+            float nx = (x - cx) / rx;
+            float ny = (y - cy) / ry;
+            if (nx * nx + ny * ny <= 1.0f) rows[y][x] = '#';
+        }
+
+    // Entrée : la cellule la plus haute de la colonne centrale
+    const int mid = w / 2;
+    for (int y = 0; y < h; ++y)
+        if (rows[y][mid] == '#') { rows[y][mid] = 'E'; break; }
+
+    return rows;
+}
+
 // Liste de tous les gabarits (créée une seule fois)
 inline const std::vector<RoomTemplate>& roomTemplates()
 {
     static const std::vector<RoomTemplate> templates =
     {
-        { RoomType::RoyalChamber, "Chambre royale", 1, {
-            "........#E##........",
-            ".....##########.....",
-            "..################..",
-            ".##################.",
-            "####################",
-            "####################",
-            ".##################.",
-            "...##############...",
-        }},
-        { RoomType::Granary, "Grenier", -1, {
-            "....####E###....",
-            "..############..",
-            ".##############.",
-            "################",
-            "################",
-            ".##############.",
-            "..############..",
-        }},
-        { RoomType::Brood, "Couvain", -1, {
-            "...###E##...",
-            ".##########.",
-            "############",
-            "############",
-            ".##########.",
-            "...######...",
-        }},
-        { RoomType::Cistern, "Citerne", -1, {
-            "....E#....",
-            "...####...",
-            ".########.",
-            "##########",
-            "##########",
-            "##########",
-            ".########.",
-            "..######..",
-        }},
+        //  type                    nom               max   forme (largeur, hauteur, cuvette ?)
+        { RoomType::RoyalChamber, "Chambre royale",  1,  makeEllipseShape(60, 24, false) },
+        { RoomType::Granary,      "Grenier",        -1,  makeEllipseShape(48, 20, false) },
+        { RoomType::Brood,        "Couvain",        -1,  makeEllipseShape(36, 18, false) },
+        { RoomType::Cistern,      "Citerne",        -1,  makeEllipseShape(30, 24, true)  },
     };
     return templates;
 }

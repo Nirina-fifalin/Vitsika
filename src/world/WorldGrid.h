@@ -7,11 +7,32 @@ enum class CellType : uint8_t
 {
     Sky,        // air libre au-dessus du sol
     TunnelAir,  // galerie creusée
-	Cave,       //cavité naturelle
-    TopSoil,    // humus : facile à creuser
+    Cave,       // cavité naturelle (grotte)
+    TopSoil,    // litière / humus : très facile à creuser
+    Soil,       // terre meuble : le cœur du nid
+    Sand,       // sable / gravier : rapide, laisse passer l'eau
     Clay,       // argile : lente, imperméable
-    Rock        // roche : nécessite une évolution
+    DeepClay,   // argile profonde : très lente
+    Stone,      // bloc de pierre : infranchissable
+    Rock,       // roche : nécessite une évolution
+    Bedrock     // roche mère : fond de la carte, infranchissable
 };
+
+// Coût pour creuser un type de cellule (-1 = impossible)
+inline int digCostOf(CellType t)
+{
+    switch (t)
+    {
+    case CellType::Sand:     return 6;    // sable : le plus rapide
+    case CellType::TopSoil:  return 8;    // humus
+    case CellType::Soil:     return 10;   // terre meuble
+    case CellType::Clay:     return 30;   // argile
+    case CellType::DeepClay: return 45;   // argile profonde
+    default:                 return -1;   // pierre, roche, roche mère, air...
+    }
+}
+
+inline bool isDiggable(CellType t) { return digCostOf(t) > 0; }
 
 // Une cellule de la carte
 struct Cell

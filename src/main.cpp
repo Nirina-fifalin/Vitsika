@@ -9,7 +9,7 @@
 #include "world/Pathfinding.h"
 #include "render/TerrainRenderer.h"
 
-constexpr int MIN_ZOOM = 4;   // 1 pixel écran par cellule (vue stratégique)
+constexpr int MIN_ZOOM = 8;   // 1 pixel écran par cellule (vue stratégique)
 constexpr int MAX_ZOOM = 20;   // 6x6 pixels écran par cellule (très proche)
 
 int main()
@@ -20,16 +20,25 @@ int main()
     ToggleBorderlessWindowed(); // démarrage en plein écran (F11 pour revenir en fenêtre)
 
     // --- Monde ---
-    WorldGrid world(2400, 360);
+    WorldGrid world(3600, 1800);
     generateWorld(world, 1337);
 
     TerrainRenderer terrain;
     terrain.init(world);
 
     // --- Caméra & zoom ---
-    float camX = 0.0f;          // coin haut-gauche de la vue, en cellules
-    float camY = 0.0f;
-    int   zoom = 4;             // taille d'une cellule à l'écran, en pixels
+    int zoom = 10;              // taille d'une cellule à l'écran, en pixels
+
+    // --- Point de départ : milieu de la carte, 70 cellules sous la surface ---
+    int startX = world.width() / 2;
+    int surfaceY = 0;
+    while (surfaceY < world.height() && world.at(startX, surfaceY).type == CellType::Sky)
+        ++surfaceY;
+    int startY = surfaceY + 70;
+
+    // La caméra est centrée sur ce point
+    float camX = startX - (GetScreenWidth() / zoom) / 2.0f;
+    float camY = startY - (GetScreenHeight() / zoom) / 2.0f;
     const float CAM_SPEED = 800.0f; // pixels ÉCRAN par seconde
 
     // Canvas recréé quand le zoom change (sa taille en dépend)
@@ -178,7 +187,21 @@ int main()
             placeRoom(world, room, originCellX, originCellY);
             markCorridor(world, previewPath);
             rooms.push_back({ room.type, originCellX, originCellY });
-            terrain.rebuild(world);
+            // Rectangle englobant la salle et son couloir, élargi de 2 cellules
+            int minX = originCellX - 2;
+            int minY = originCellY - 2;
+            int maxX = originCellX + room.width() + 1;
+            int maxY = originCellY + room.height() + 1;
+            for (int idx : previewPath)
+            {
+                int px = idx % world.width();
+                int py = idx / world.width();
+                minX = std::min(minX, px - (CORRIDOR_RADIUS + 1));
+                minY = std::min(minY, py - (CORRIDOR_RADIUS + 1));
+                maxX = std::max(maxX, px + (CORRIDOR_RADIUS + 1));
+                maxY = std::max(maxY, py + (CORRIDOR_RADIUS + 1));
+            }
+            terrain.rebuildRegion(world, minX, minY, maxX, maxY);
 
             lastRoom = -1;   // le terrain a changé : forcer un nouveau calcul de l'aperçu
         }
@@ -186,14 +209,17 @@ int main()
         // --- Dessin dans le canvas (taille = vue) ---
         BeginTextureMode(canvas);
         ClearBackground(BLACK);
-        terrain.draw((int)camX, (int)camY, viewW, viewH);
+        terrain.draw((int)camX, (int)camY, viewW, viewH);          // 1. le terrain
+        terrain.drawDarkness((int)camX, (int)camY, viewW, viewH);  // 2. l'obscurité par-dessus
 
-        // Aperçu du couloir (1 cellule de large, en jaune)
-        for (int idx : previewPath)
+        // Aperçu du couloir : lignes jaunes entre les points du chemin
+        for (size_t i = 1; i < previewPath.size(); ++i)
         {
-            int px = idx % world.width() - (int)camX;
-            int py = idx / world.width() - (int)camY;
-            DrawPixel(px, py, Color{ 255, 220, 0, 170 });
+            int ax = previewPath[i - 1] % world.width() - (int)camX;
+            int ay = previewPath[i - 1] / world.width() - (int)camY;
+            int bx = previewPath[i] % world.width() - (int)camX;
+            int by = previewPath[i] / world.width() - (int)camY;
+            DrawLine(ax, ay, bx, by, Color{ 255, 220, 0, 200 });
         }
 
         // Fantôme de la salle sélectionnée (vert = valide, rouge = invalide)

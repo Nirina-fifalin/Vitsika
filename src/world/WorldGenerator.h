@@ -15,74 +15,100 @@ inline uint32_t hashCell(int x, int y, int seed)
 }
 
 // Génère le terrain complet à partir d'un seed
+// Génère le terrain complet à partir d'un seed
 inline void generateWorld(WorldGrid& world, int seed)
 {
-    // --- Bruit du relief de surface ---
-    FastNoiseLite surfaceNoise(seed);
-    surfaceNoise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
-    surfaceNoise.SetFractalType(FastNoiseLite::FractalType_FBm);
-    surfaceNoise.SetFractalOctaves(4);
-    surfaceNoise.SetFrequency(0.004f);
+    // Petite fabrique pour configurer un bruit en une ligne
+    auto makeNoise = [seed](int offset, float frequency, int octaves)
+        {
+            FastNoiseLite n(seed + offset);
+            n.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
+            if (octaves > 1)
+            {
+                n.SetFractalType(FastNoiseLite::FractalType_FBm);
+                n.SetFractalOctaves(octaves);
+            }
+            n.SetFrequency(frequency);
+            return n;
+        };
 
-    // --- Bruit de la limite humus -> argile ---
-    FastNoiseLite clayNoise(seed + 1);
-    clayNoise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
-    clayNoise.SetFractalType(FastNoiseLite::FractalType_FBm);
-    clayNoise.SetFractalOctaves(3);
-    clayNoise.SetFrequency(0.008f);
+    // --- Bruits 1D : limites des couches (lus avec y = 0) ---
+    FastNoiseLite surfaceNoise = makeNoise(0, 0.0013f, 4);
+    FastNoiseLite humusNoise = makeNoise(1, 0.006f, 2);
+    FastNoiseLite clayNoise = makeNoise(2, 0.0025f, 3);
+    FastNoiseLite deepClayNoise = makeNoise(3, 0.002f, 3);
+    FastNoiseLite rockNoise = makeNoise(4, 0.002f, 3);
+    FastNoiseLite bedrockNoise = makeNoise(5, 0.004f, 2);
 
-    // --- Bruit de la limite argile -> roche ---
-    FastNoiseLite rockNoise(seed + 2);
-    rockNoise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
-    rockNoise.SetFractalType(FastNoiseLite::FractalType_FBm);
-    rockNoise.SetFractalOctaves(3);
-    rockNoise.SetFrequency(0.006f);
-
-    // --- Bruit 2D des grottes ---
-    FastNoiseLite caveNoise(seed + 3);
-    caveNoise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
-    caveNoise.SetFractalType(FastNoiseLite::FractalType_FBm);
-    caveNoise.SetFractalOctaves(2);
-    caveNoise.SetFrequency(0.012f);
-
-    // --- Bruit 2D des plaques de texture ---
-    FastNoiseLite patchNoise(seed + 4);
-    patchNoise.SetNoiseType(FastNoiseLite::NoiseType_OpenSimplex2);
-    patchNoise.SetFrequency(0.08f);
+    // --- Bruits 2D : poches et détails ---
+    FastNoiseLite sandNoise = makeNoise(6, 0.008f, 2);  // poches de sable
+    FastNoiseLite stoneNoise = makeNoise(7, 0.02f, 1);  // blocs de pierre
+    FastNoiseLite caveNoise = makeNoise(8, 0.004f, 2);  // grottes
+    FastNoiseLite patchNoise = makeNoise(9, 0.027f, 1);  // plaques de texture
 
     for (int x = 0; x < world.width(); ++x)
     {
-        // Hauteur de la surface pour cette colonne
-        float n = surfaceNoise.GetNoise((float)x, 0.0f);          // -1..1
-        int surfaceY = std::clamp(82 + (int)(n * 12.0f), 70, 95);
+        float fx = (float)x;
 
         // Limites des couches pour cette colonne
-        int clayY = 170 + (int)(clayNoise.GetNoise((float)x, 0.0f) * 12.0f);
-        clayY = std::max(clayY, surfaceY + 25);   // au moins 25 cellules d'humus
-
-        int rockY = 260 + (int)(rockNoise.GetNoise((float)x, 0.0f) * 15.0f);
+        int surfaceY = std::clamp(200 + (int)(surfaceNoise.GetNoise(fx, 0.0f) * 36.0f), 150, 250);
+        int humusEnd = surfaceY + 90 + (int)(humusNoise.GetNoise(fx, 0.0f) * 20.0f);
+        int clayY = std::max(600 + (int)(clayNoise.GetNoise(fx, 0.0f) * 36.0f), humusEnd + 60);
+        int deepClayY = 975 + (int)(deepClayNoise.GetNoise(fx, 0.0f) * 40.0f);
+        int rockY = 1350 + (int)(rockNoise.GetNoise(fx, 0.0f) * 45.0f);
+        int bedrockY = 1650 + (int)(bedrockNoise.GetNoise(fx, 0.0f) * 30.0f);
 
         for (int y = 0; y < world.height(); ++y)
         {
+            float fy = (float)y;
             Cell& c = world.at(x, y);
-            if (y < surfaceY) c.type = CellType::Sky;
-            else if (y < clayY)    c.type = CellType::TopSoil;
-            else if (y < rockY)    c.type = CellType::Clay;
+
+            if (y < surfaceY)
+            {
+                c.type = CellType::Sky;
+            }
+            else if (y < humusEnd)
+            {
+                c.type = CellType::TopSoil;
+            }
+            else if (y < clayY)
+            {
+                // Terre meuble, avec des poches de sable en profondeur
+                c.type = CellType::Soil;
+                if (y > 380 && sandNoise.GetNoise(fx, fy * 1.8f) > 0.45f)
+                    c.type = CellType::Sand;
+            }
+            else if (y < deepClayY)
+            {
+                c.type = CellType::Clay;
+            }
+            else if (y < rockY)
+            {
+                // Argile profonde, avec des blocs de pierre
+                c.type = CellType::DeepClay;
+                if (stoneNoise.GetNoise(fx, fy) > 0.7f)
+                    c.type = CellType::Stone;
+            }
+            else if (y < bedrockY)
+            {
+                // Roche, avec des grottes (pas collées à l'argile)
+                c.type = CellType::Rock;
+                if (y > rockY + 12 && caveNoise.GetNoise(fx, fy * 1.6f) > 0.6f)
+                    c.type = CellType::Cave;
+            }
             else
             {
-                // Grotte si le bruit 2D dépasse le seuil (et pas collée à l'argile)
-                float cave = caveNoise.GetNoise((float)x, (float)y * 1.6f);
-                if (cave > 0.6f && y > rockY + 4) c.type = CellType::Cave;
-                else                               c.type = CellType::Rock;
+                c.type = CellType::Bedrock;
             }
+
             // Texture : seulement pour les cellules solides
             c.shade = 0;
-            if (c.type == CellType::TopSoil || c.type == CellType::Clay || c.type == CellType::Rock)
+            if (c.type != CellType::Sky && c.type != CellType::Cave)
             {
-                if (patchNoise.GetNoise((float)x, (float)y) > 0.3f) c.shade = 1; // plaque
+                if (patchNoise.GetNoise(fx, fy) > 0.3f) c.shade = 1;   // plaque
 
                 uint32_t h = hashCell(x, y, seed);
-                if (h % 14 == 0) c.shade = 2;  // grain sombre
+                if (h % 10 == 0) c.shade = 2;  // grain sombre
                 else if (h % 16 == 1) c.shade = 3;  // grain clair
             }
         }

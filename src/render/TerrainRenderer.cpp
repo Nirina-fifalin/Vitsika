@@ -1,10 +1,13 @@
 #include "render/TerrainRenderer.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 // Fonctions utilitaires visibles uniquement dans ce fichier
 namespace
 {
+    // ---------- Couleurs du terrain ----------
+
     // Applique la variation de teinte (shade) à une couleur de base
     Color applyShade(Color base, uint8_t shade)
     {
@@ -25,16 +28,25 @@ namespace
         case CellType::Sky:       base = Color{ 120, 180, 220, 255 }; break;
         case CellType::TunnelAir: base = Color{ 40,  28,  20, 255 }; break;
         case CellType::Cave:      base = Color{ 30,  30,  38, 255 }; break;
-        case CellType::TopSoil:   base = Color{ 110,  78,  48, 255 }; break;
+        case CellType::TopSoil:   base = Color{ 92,  64,  40, 255 }; break;
+        case CellType::Soil:      base = Color{ 118,  84,  54, 255 }; break;
+        case CellType::Sand:      base = Color{ 176, 150, 104, 255 }; break;
         case CellType::Clay:      base = Color{ 150,  90,  60, 255 }; break;
+        case CellType::DeepClay:  base = Color{ 122,  70,  52, 255 }; break;
+        case CellType::Stone:     base = Color{ 110, 108, 104, 255 }; break;
         case CellType::Rock:      base = Color{ 90,  90, 100, 255 }; break;
+        case CellType::Bedrock:   base = Color{ 52,  50,  58, 255 }; break;
         default:                  return MAGENTA;
         }
         return applyShade(base, c.shade);
     }
 
     bool isOpen(CellType t) { return t == CellType::TunnelAir || t == CellType::Cave; }
-    bool isSolid(CellType t) { return t == CellType::TopSoil || t == CellType::Clay || t == CellType::Rock; }
+
+    bool isSolid(CellType t)
+    {
+        return t != CellType::Sky && t != CellType::TunnelAir && t != CellType::Cave;
+    }
 
     // Assombrit une couleur d'une quantité donnée
     Color darken(Color c, int amount)
@@ -78,25 +90,111 @@ namespace
         }
         return col;
     }
+
+    // ---------- Obscurité ----------
+
+    constexpr int   LIGHT_FADE = 30;    // épaisseur de la pénombre sous la surface (cellules)
+    constexpr int   LIGHT_STEPS = 5;     // nombre de paliers de lumière
+    constexpr unsigned char PLAN_MAX_DARK = 140; // les plans restent un peu visibles
+
+    // Première cellule non-ciel de la colonne x = la surface
+    int surfaceAt(const WorldGrid& world, int x)
+    {
+        for (int y = 0; y < world.height(); ++y)
+            if (world.at(x, y).type != CellType::Sky) return y;
+        return world.height();
+    }
+
+    // Couleur de la couche d'obscurité pour une cellule (noir bleuté + transparence)
+    Color darknessColor(const WorldGrid& world, int x, int y, int surfaceY)
+    {
+        int depth = y - surfaceY;
+        if (depth <= 0) return Color{ 0, 0, 0, 0 };   // ciel : aucune obscurité
+
+        // Lumière de 1 (surface) à 0 (profondeur), découpée en paliers
+        float light = 1.0f - (float)depth / LIGHT_FADE;
+        light = std::clamp(light, 0.0f, 1.0f);
+        light = std::floor(light * LIGHT_STEPS) / LIGHT_STEPS;
+
+        unsigned char alpha = (unsigned char)((1.0f - light) * 255.0f);
+
+        // Les plans de construction restent faiblement visibles
+        if (world.at(x, y).digOrder != 0) alpha = std::min(alpha, PLAN_MAX_DARK);
+
+        return Color{ 8, 6, 12, alpha };
+    }
 }
 
 void TerrainRenderer::init(const WorldGrid& world)
 {
-    Image blank = GenImageColor(world.width(), world.height(), BLACK);
+    Image blank = GenImageColor(world.width(), world.height(), BLANK);
     m_texture = LoadTextureFromImage(blank);
+    m_darkTexture = LoadTextureFromImage(blank);
     UnloadImage(blank);
     SetTextureFilter(m_texture, TEXTURE_FILTER_POINT);
+    SetTextureFilter(m_darkTexture, TEXTURE_FILTER_POINT);
 
     m_pixels.resize(world.width() * world.height());
+    m_darkPixels.resize(world.width() * world.height());
     rebuild(world);
 }
 
 void TerrainRenderer::rebuild(const WorldGrid& world)
 {
+    const int W = world.width();
+
+    // Surface de chaque colonne, calculée une seule fois
+    std::vector<int> surface(W);
+    for (int x = 0; x < W; ++x) surface[x] = surfaceAt(world, x);
+
     for (int y = 0; y < world.height(); ++y)
-        for (int x = 0; x < world.width(); ++x)
-            m_pixels[y * world.width() + x] = cellColorAt(world, x, y);
+        for (int x = 0; x < W; ++x)
+        {
+            m_pixels[y * W + x] = cellColorAt(world, x, y);
+            m_darkPixels[y * W + x] = darknessColor(world, x, y, surface[x]);
+        }
+
     UpdateTexture(m_texture, m_pixels.data());
+    UpdateTexture(m_darkTexture, m_darkPixels.data());
+}
+
+void TerrainRenderer::rebuildRegion(const WorldGrid& world, int x0, int y0, int x1, int y1)
+{
+    // Rester dans les limites de la carte
+    x0 = std::max(x0, 0);
+    y0 = std::max(y0, 0);
+    x1 = std::min(x1, world.width() - 1);
+    y1 = std::min(y1, world.height() - 1);
+    if (x0 > x1 || y0 > y1) return;
+
+    const int W = world.width();
+    const int rw = x1 - x0 + 1;
+    const int rh = y1 - y0 + 1;
+
+    // Surface des colonnes concernées
+    std::vector<int> surface(rw);
+    for (int x = x0; x <= x1; ++x) surface[x - x0] = surfaceAt(world, x);
+
+    // Tampons contigus pour la zone : UpdateTextureRec l'exige
+    std::vector<Color> region(rw * rh);
+    std::vector<Color> darkRegion(rw * rh);
+
+    for (int y = y0; y <= y1; ++y)
+        for (int x = x0; x <= x1; ++x)
+        {
+            Color col = cellColorAt(world, x, y);
+            Color dark = darknessColor(world, x, y, surface[x - x0]);
+
+            m_pixels[y * W + x] = col;
+            m_darkPixels[y * W + x] = dark;
+
+            region[(y - y0) * rw + (x - x0)] = col;
+            darkRegion[(y - y0) * rw + (x - x0)] = dark;
+        }
+
+    Rectangle rect{ (float)x0, (float)y0, (float)rw, (float)rh };
+    UpdateTextureRec(m_texture, rect, region.data());
+    UpdateTextureRec(m_darkTexture, rect, darkRegion.data());
 }
 
 void TerrainRenderer::draw(int camX, int camY, int viewW, int viewH) const
@@ -105,7 +203,14 @@ void TerrainRenderer::draw(int camX, int camY, int viewW, int viewH) const
     DrawTextureRec(m_texture, view, Vector2{ 0, 0 }, WHITE);
 }
 
+void TerrainRenderer::drawDarkness(int camX, int camY, int viewW, int viewH) const
+{
+    Rectangle view{ (float)camX, (float)camY, (float)viewW, (float)viewH };
+    DrawTextureRec(m_darkTexture, view, Vector2{ 0, 0 }, WHITE);
+}
+
 void TerrainRenderer::unload()
 {
     UnloadTexture(m_texture);
+    UnloadTexture(m_darkTexture);
 }
