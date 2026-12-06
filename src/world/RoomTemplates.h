@@ -1,0 +1,70 @@
+#pragma once
+#include <cstdint>
+#include <string>
+#include <vector>
+
+// Types de salles du nid
+enum class RoomType : uint8_t
+{
+    RoyalChamber,   // Chambre royale
+    Granary,        // Grenier
+    Brood,          // Couvain
+    Cistern         // Citerne
+};
+
+// Gabarit d'une salle : '#' = à creuser, 'E' = entrée, '.' = rien
+struct RoomTemplate
+{
+    RoomType                 type;
+    const char* name;
+    std::vector<std::string> shape;
+
+    int width()  const { return (int)shape[0].size(); }
+    int height() const { return (int)shape.size(); }
+};
+
+// Liste de tous les gabarits (créée une seule fois)
+inline const std::vector<RoomTemplate>& roomTemplates()
+{
+    static const std::vector<RoomTemplate> templates =
+    {
+        { RoomType::RoyalChamber, "Chambre royale", {
+            "........#E##........",
+            ".....##########.....",
+            "..################..",
+            ".##################.",
+            "####################",
+            "####################",
+            ".##################.",
+            "...##############...",
+        }},
+        { RoomType::Granary, "Grenier", {
+            "....####E###....",
+            "..############..",
+            ".##############.",
+            "################",
+            "################",
+            ".##############.",
+            "..############..",
+        }},
+        { RoomType::Brood, "Couvain", {
+            "...###E##...",
+            ".##########.",
+            "############",
+            "############",
+            ".##########.",
+            "...######...",
+        }},
+        { RoomType::Cistern, "Citerne", {
+            "....E#....",
+            "...####...",
+            ".########.",
+            "##########",
+            "##########",
+            "##########",
+            ".########.",
+            "..######..",
+        }},
+    };
+    return templates;
+}

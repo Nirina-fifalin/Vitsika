@@ -1,0 +1,49 @@
+#pragma once
+#include "world/WorldGrid.h"
+#include "world/RoomTemplates.h"
+
+// Une salle posée sur la carte
+struct PlacedRoom
+{
+    RoomType type;
+    int      originX;   // coin haut-gauche, en cellules
+    int      originY;
+};
+
+inline bool canPlaceRoom(const WorldGrid& world, const RoomTemplate& room,
+    int originX, int originY)
+{
+    for (int ry = 0; ry < room.height(); ++ry)
+        for (int rx = 0; rx < room.width(); ++rx)
+        {
+            if (room.shape[ry][rx] == '.') continue;   // cellule non concernée
+
+            int x = originX + rx;
+            int y = originY + ry;
+            if (!world.inBounds(x, y)) return false;
+
+            CellType t = world.at(x, y).type;
+
+            // Pas de chevauchement avec une salle déjà prévue
+            if (world.at(x, y).digOrder != 0) return false;
+
+            // Seulement dans l'humus ou l'argile (ni ciel, ni roche, ni cavité)
+            if (t != CellType::TopSoil && t != CellType::Clay) return false;
+
+            // La citerne doit être entièrement dans l'argile (imperméable)
+            if (room.type == RoomType::Cistern && t != CellType::Clay) return false;
+        }
+    return true;
+}
+
+// Marque toutes les cellules de la salle comme "à creuser"
+inline void placeRoom(WorldGrid& world, const RoomTemplate& room,
+    int originX, int originY)
+{
+    for (int ry = 0; ry < room.height(); ++ry)
+        for (int rx = 0; rx < room.width(); ++rx)
+        {
+            if (room.shape[ry][rx] == '.') continue;
+            world.at(originX + rx, originY + ry).digOrder = 1;
+        }
+}

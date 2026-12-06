@@ -1,0 +1,7 @@
+# Compilation CMake / Visual Studio
+out/
+build/
+.vs/
+
+# Fichiers utilisateur
+*.user
