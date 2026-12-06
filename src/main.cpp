@@ -228,8 +228,11 @@ int main()
         BeginTextureMode(canvas);
         ClearBackground(BLACK);
         terrain.draw((int)camX, (int)camY, viewW, viewH);          // 1. le terrain
-        drawQueen(queen, (int)camX, (int)camY);
         terrain.drawDarkness((int)camX, (int)camY, viewW, viewH);  // 2. l'obscurité par-dessus
+
+        // Reine : après l'obscurité, avec la lumière de l'endroit où elle se trouve
+        drawQueen(queen, (int)camX, (int)camY,
+            terrain.lightAt((int)queen.x, (int)queen.y - 4));
 
         // Champignon luminescent (dessiné après l'obscurité pour briller dans le noir)
         {

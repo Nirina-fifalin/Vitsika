@@ -26,6 +26,8 @@ public:
 
     void unload();                          // libère les textures (avant CloseWindow)
 
+    float lightAt(int x, int y) const;   // lumière reçue par une cellule (0 = noir, 1 = plein jour)
+
 private:
     Texture2D          m_texture{};
     std::vector<Color> m_pixels;
@@ -37,4 +39,6 @@ private:
 
     std::vector<uint8_t> m_glow;          // lumière des champignons par cellule (0..255)
     void computeGlow(const WorldGrid& world);
+
+    int m_width = 0;
 };

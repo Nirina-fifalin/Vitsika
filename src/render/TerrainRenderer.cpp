@@ -154,6 +154,8 @@ namespace
 
 void TerrainRenderer::init(const WorldGrid& world)
 {
+    m_width = world.width();
+
     Image blank = GenImageColor(world.width(), world.height(), BLANK);
     m_texture = LoadTextureFromImage(blank);
     m_darkTexture = LoadTextureFromImage(blank);
@@ -303,4 +305,13 @@ void TerrainRenderer::computeGlow(const WorldGrid& world)
             }
         }
     }
+}
+
+// Lumière d'une cellule, lue dans la couche d'obscurité déjà calculée
+float TerrainRenderer::lightAt(int x, int y) const
+{
+    if (x < 0 || y < 0 || x >= m_width) return 0.0f;
+    size_t idx = (size_t)y * m_width + x;
+    if (idx >= m_darkPixels.size()) return 0.0f;
+    return 1.0f - m_darkPixels[idx].a / 255.0f;
 }

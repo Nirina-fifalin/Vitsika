@@ -3,6 +3,7 @@
 #include <cmath>
 #include <string>
 #include <vector>
+#include <algorithm>
 
 // La Reine : unique, le cœur de la colonie
 struct Queen
@@ -75,7 +76,8 @@ inline void updateQueen(Queen& q, float dt)
 }
 
 // Dessine la Reine dans le canvas (camX, camY = coin haut-gauche de la vue)
-inline void drawQueen(const Queen& q, int camX, int camY)
+// light = lumière reçue à l'endroit de la Reine (0..1)
+inline void drawQueen(const Queen& q, int camX, int camY, float light)
 {
     const std::vector<std::string>& spr = q.lying ? queenLyingSprite() : queenStandingSprite();
     const int h = (int)spr.size();
@@ -84,6 +86,14 @@ inline void drawQueen(const Queen& q, int camX, int camY)
     // Coin haut-gauche du sprite : centré sur x, pieds sur la rangée y
     const int left = (int)q.x - w / 2 - camX;
     const int top = (int)q.y - h + 1 - camY;
+
+    // Lumière minimale : la Reine reste lisible, même dans le noir
+    const float f = std::max(light, 0.35f);
+    auto shaded = [f](char ch) {
+        Color c = spriteColor(ch);
+        return Color{ (unsigned char)(c.r * f), (unsigned char)(c.g * f),
+                      (unsigned char)(c.b * f), 255 };
+        };
 
     // Lit le sprite en tenant compte de l'orientation
     auto pixelAt = [&](int rx, int ry) {
