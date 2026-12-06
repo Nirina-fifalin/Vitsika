@@ -2,12 +2,12 @@
 #include "raylib.h"
 #include <algorithm>
 #include <cmath>
+#include <queue>
 #include <string>
+#include <utility>
 #include <vector>
 #include "world/WorldGrid.h"
-#include "entities/Queen.h"
-#include <queue>
-#include <utility>
+#include "entities/Queen.h"   // pour spriteColor (même code couleur)
 
 // Orientation logique : f = direction d'avance, g = côté de la surface (les pattes)
 struct Orient
@@ -19,19 +19,25 @@ struct Orient
 // Une ouvrière
 struct Worker
 {
-    int    x = 0, y = 0;         // cellule des pieds
-    Orient o;                    // orientation logique (pour se déplacer)
-    float  angle = 0.0f;         // angle affiché en degrés (lissé)
-    float  progress = 0.0f;     // fraction de pas accumulée
-    float  turnTimer = 3.0f;     // temps avant le prochain demi-tour aléatoire
-    bool   canClimb  = false;    // grimper aux murs : seulement pour une tâche
-    bool   hasTarget = false;  // a-t-elle un front de taille à creuser ?
-    int    targetX = 0;      // cellule à creuser
+    int    x = 0, y = 0;          // cellule des pieds
+    Orient o;                     // orientation logique
+    float  angle = 0.0f;      // angle affiché en degrés (lissé)
+    float  progress = 0.0f;      // fraction de pas accumulée
+    float  turnTimer = 3.0f;      // demi-tour aléatoire (promenade)
+    bool   canClimb = false;     // grimper aux murs : seulement pendant une tâche
+
+    // Travail
+    bool   hasTarget = false;   // a-t-elle un front de taille ?
+    int    targetX = 0;       // cellule à creuser
     int    targetY = 0;
-    float  searchTimer = 0.0f;   // délai avant la prochaine recherche de travail
+    float  searchTimer = 0.0f;    // délai avant la prochaine recherche
+    std::vector<int> path;        // chemin à suivre (index de cellules)
+    size_t pathPos = 0;       // prochaine étape du chemin
+    float  digTimer = 0.0f;    // temps passé à creuser la cellule actuelle
 };
 
 constexpr float WORKER_SPEED = 12.0f;   // pas par seconde
+constexpr int   DIG_REACH = 5;       // portée des mandibules (cellules)
 
 inline Worker makeWorker(int x, int y, int dir, float turnTimer)
 {
@@ -43,7 +49,7 @@ inline Worker makeWorker(int x, int y, int dir, float turnTimer)
     return w;
 }
 
-// ---------- Sprite -> texture (créée une seule fois) ----------
+// ======================= Sprite -> texture =======================
 
 inline const std::vector<std::string>& workerSprite()
 {
@@ -85,8 +91,9 @@ inline void unloadWorkerTexture()
     UnloadTexture(workerTexture());
 }
 
-// ---------- Déplacement le long des surfaces ----------
+// ======================= Cellules =======================
 
+// Vide (on peut s'y trouver), ciel compris
 inline bool isOpenCell(const WorldGrid& world, int x, int y)
 {
     if (!world.inBounds(x, y)) return false;
@@ -94,53 +101,94 @@ inline bool isOpenCell(const WorldGrid& world, int x, int y)
     return t == CellType::TunnelAir || t == CellType::Cave || t == CellType::Sky;
 }
 
-// Cellule praticable : vide, avec un sol solide juste en dessous
+// Vide avec un sol juste en dessous
 inline bool isStandable(const WorldGrid& world, int x, int y)
 {
     return isOpenCell(world, x, y) && !isOpenCell(world, x, y + 1);
 }
 
+// Galerie souterraine (pas le ciel)
+inline bool isTunnelCell(const WorldGrid& world, int x, int y)
+{
+    if (!world.inBounds(x, y)) return false;
+    CellType t = world.at(x, y).type;
+    return t == CellType::TunnelAir || t == CellType::Cave;
+}
+
+// Praticable pendant une tâche : galerie qui touche de la terre de n'importe quel côté
+// (sol, murs, et aussi plafond : autorisé uniquement pendant une tâche)
+inline bool isWalkable(const WorldGrid& world, int x, int y)
+{
+    if (!isTunnelCell(world, x, y)) return false;
+    return !isOpenCell(world, x, y + 1)
+        || !isOpenCell(world, x - 1, y)
+        || !isOpenCell(world, x + 1, y)
+        || !isOpenCell(world, x, y - 1);
+}
+
+// Front de taille : cellule prévue, creusable, qui touche une galerie
+inline bool isDigFront(const WorldGrid& world, int x, int y)
+{
+    if (!world.inBounds(x, y)) return false;
+    const Cell& c = world.at(x, y);
+    if (c.digOrder == 0 || !isDiggable(c.type)) return false;
+    return isTunnelCell(world, x + 1, y) || isTunnelCell(world, x - 1, y)
+        || isTunnelCell(world, x, y + 1) || isTunnelCell(world, x, y - 1);
+}
+
+// ======================= Promenade (sans tâche) =======================
+
 inline void stepWorker(Worker& w, const WorldGrid& world)
 {
     Orient& o = w.o;
 
-    // Promenade sans tâche : on reste au sol (petites marches autorisées, pas de mur)
-    if (!w.canClimb && o.gy == 1)
+    // Sans tâche, au plafond : elle se laisse tomber jusqu'au sol
+    if (!w.canClimb && o.gy == -1)
     {
-        int tx = w.x + o.fx;
-        const int steps[5] = { 0, -1, 1, -2, 2 };   // tout droit, puis marches de 1 ou 2
-        for (int d : steps)
+        for (int i = 0; i < 2; ++i)                 // chute : 2 cellules par pas
         {
-            int ny = w.y + d;
-            // La tête (5 cellules devant, un peu en hauteur) doit avoir de la place
-            bool headRoom = isOpenCell(world, tx + o.fx * 5, ny - 2);
-            if (isStandable(world, tx, ny) && headRoom) { w.x = tx; w.y = ny; return; }
+            if (!isOpenCell(world, w.x, w.y + 1)) break;
+            w.y += 1;
         }
-        o.fx = -o.fx;                               // mur ou trou : demi-tour
+        if (!isOpenCell(world, w.x, w.y + 1))       // posée au sol : on se remet à l'endroit
+        {
+            o.gx = 0;  o.gy = 1;
+            o.fy = 0;  if (o.fx == 0) o.fx = 1;
+        }
         return;
     }
 
-    int ax = w.x + o.fx, ay = w.y + o.fy;          // case devant
-
-    // 1. Coin intérieur : le mur devant devient la nouvelle surface
-    if (!isOpenCell(world, ax, ay))
+    // Au sol : on reste au sol (petites marches autorisées, pas de mur)
+    if (!w.canClimb && o.gy == 1)
     {
-        // Nouvelle surface = la case devant (g = f). Si elle est au-dessus : plafond interdit
-        if (o.fy < 0) { o.fx = -o.fx; o.fy = -o.fy; return; }   // demi-tour
+        int tx = w.x + o.fx;
+        const int steps[5] = { 0, -1, 1, -2, 2 };
+        for (int d : steps)
+        {
+            int ny = w.y + d;
+            bool headRoom = isOpenCell(world, tx + o.fx * 5, ny - 2);   // place pour la tête
+            if (isStandable(world, tx, ny) && headRoom) { w.x = tx; w.y = ny; return; }
+        }
+        o.fx = -o.fx;   // mur ou trou : demi-tour
+        return;
+    }
 
+    // Ailleurs (sur un mur) : suivi des surfaces, sans plafond
+    int ax = w.x + o.fx, ay = w.y + o.fy;
+
+    if (!isOpenCell(world, ax, ay))                       // coin intérieur
+    {
+        if (o.fy < 0) { o.fx = -o.fx; o.fy = -o.fy; return; }    // plafond : demi-tour
         int nfx = -o.gx, nfy = -o.gy;
         o.gx = o.fx;  o.gy = o.fy;
         o.fx = nfx;   o.fy = nfy;
         return;
     }
 
-    // 2. Coin extérieur : plus de surface sous la case devant, on contourne
     int bx = ax + o.gx, by = ay + o.gy;
-    if (isOpenCell(world, bx, by))
+    if (isOpenCell(world, bx, by))                        // coin extérieur
     {
-        // Nouvelle surface = derrière (g = -f). Si elle est au-dessus : plafond interdit
-        if (-o.fy < 0) { o.fx = -o.fx; o.fy = -o.fy; return; }   // demi-tour
-
+        if (-o.fy < 0) { o.fx = -o.fx; o.fy = -o.fy; return; }   // plafond : demi-tour
         w.x = bx;  w.y = by;
         int nfx = o.gx, nfy = o.gy;
         o.gx = -o.fx; o.gy = -o.fy;
@@ -148,11 +196,111 @@ inline void stepWorker(Worker& w, const WorldGrid& world)
         return;
     }
 
-    // 3. Tout droit
-    w.x = ax;  w.y = ay;
+    w.x = ax;  w.y = ay;                                  // tout droit
 }
 
-// Angle de la surface autour de (x, y) : moyenne des cellules solides voisines.
+// ======================= Recherche de travail + chemin =======================
+
+// Parcours en largeur sur les cellules praticables depuis (sx, sy).
+// S'arrête à la première cellule d'où un front de taille est à portée de mandibules.
+// Remplit (tx, ty) = cellule à creuser, et path = chemin jusqu'à la place de travail.
+inline bool findDigJob(const WorldGrid& world, int sx, int sy,
+    int& tx, int& ty, std::vector<int>& path)
+{
+    const int R = 200;               // rayon de recherche
+    const int S = 2 * R + 1;
+    std::vector<int> parent(S * S, -2);   // -2 = pas encore vue, -1 = départ
+
+    const int start = R * S + R;
+    parent[start] = -1;
+    std::queue<int> q;
+    q.push(start);
+
+    const int dx[8] = { 1, -1, 0,  0, 1,  1, -1, -1 };
+    const int dy[8] = { 0,  0, 1, -1, 1, -1,  1, -1 };
+
+    while (!q.empty())
+    {
+        int li = q.front();
+        q.pop();
+        int x = sx + (li % S) - R;
+        int y = sy + (li / S) - R;
+
+        // Un front de taille à portée depuis cette cellule ?
+        for (int oy = -DIG_REACH; oy <= DIG_REACH; ++oy)
+            for (int ox = -DIG_REACH; ox <= DIG_REACH; ++ox)
+                if (isDigFront(world, x + ox, y + oy))
+                {
+                    tx = x + ox;
+                    ty = y + oy;
+
+                    // Reconstruire le chemin (sans la cellule de départ)
+                    path.clear();
+                    for (int c = li; parent[c] != -1; c = parent[c])
+                    {
+                        int cx = sx + (c % S) - R;
+                        int cy = sy + (c / S) - R;
+                        path.push_back(cy * world.width() + cx);
+                    }
+                    std::reverse(path.begin(), path.end());
+                    return true;
+                }
+
+        // Explorer les voisines praticables
+        for (int i = 0; i < 8; ++i)
+        {
+            int nlx = (li % S) + dx[i];
+            int nly = (li / S) + dy[i];
+            if (nlx < 0 || nly < 0 || nlx >= S || nly >= S) continue;
+            int nli = nly * S + nlx;
+            if (parent[nli] != -2) continue;
+            if (!isWalkable(world, sx + nlx - R, sy + nly - R)) continue;
+            parent[nli] = li;
+            q.push(nli);
+        }
+    }
+    return false;   // aucun travail accessible
+}
+
+// Avance d'une cellule sur le chemin, et recalcule la surface d'appui
+inline void followPathStep(Worker& w, const WorldGrid& world)
+{
+    int idx = w.path[w.pathPos++];
+    int nx = idx % world.width();
+    int ny = idx / world.width();
+    int dx = nx - w.x;
+    int dy = ny - w.y;
+    w.x = nx;
+    w.y = ny;
+
+    Orient& o = w.o;
+    auto sign = [](int v, int fallback) { return v > 0 ? 1 : (v < 0 ? -1 : fallback); };
+
+    if (!isOpenCell(world, w.x, w.y + 1))          // terre en dessous : au sol
+    {
+        o.gx = 0;  o.gy = 1;
+        o.fx = sign(dx, o.fx != 0 ? o.fx : 1);  o.fy = 0;
+    }
+    else if (!isOpenCell(world, w.x + 1, w.y))     // terre à droite : mur droit
+    {
+        o.gx = 1;  o.gy = 0;
+        o.fx = 0;  o.fy = sign(dy, o.fy != 0 ? o.fy : -1);
+    }
+    else if (!isOpenCell(world, w.x - 1, w.y))     // terre à gauche : mur gauche
+    {
+        o.gx = -1; o.gy = 0;
+        o.fx = 0;  o.fy = sign(dy, o.fy != 0 ? o.fy : -1);
+    }
+    else if (!isOpenCell(world, w.x, w.y - 1))     // terre au-dessus : au plafond
+    {
+        o.gx = 0;  o.gy = -1;
+        o.fx = sign(dx, o.fx != 0 ? o.fx : 1);  o.fy = 0;
+    }
+}
+
+// ======================= Angle affiché =======================
+
+// Angle de la surface : moyenne des cellules solides voisines
 // 0° = sol, -90° = mur à droite, 90° = mur à gauche, 180° = plafond
 inline float surfaceAngle(const WorldGrid& world, int x, int y, float fallback)
 {
@@ -178,7 +326,7 @@ inline int floorYNear(const WorldGrid& world, int x, int y)
     return y;
 }
 
-// Pente du sol sous l'ouvrière (en degrés, limitée à +/- 35)
+// Pente du sol sous l'ouvrière (degrés, limitée à +/- 35)
 inline float floorSlopeAngle(const WorldGrid& world, int x, int y)
 {
     int yl = floorYNear(world, x - 3, y);
@@ -187,112 +335,72 @@ inline float floorSlopeAngle(const WorldGrid& world, int x, int y)
     return std::clamp(a, -35.0f, 35.0f);
 }
 
-// ---------- Recherche de travail ----------
-
-// Cellule de galerie : vide et souterraine (pas le ciel)
-inline bool isTunnelCell(const WorldGrid& world, int x, int y)
-{
-    if (!world.inBounds(x, y)) return false;
-    CellType t = world.at(x, y).type;
-    return t == CellType::TunnelAir || t == CellType::Cave;
-}
-
-// Front de taille : cellule prévue, creusable, qui touche une galerie
-inline bool isDigFront(const WorldGrid& world, int x, int y)
-{
-    if (!world.inBounds(x, y)) return false;
-    const Cell& c = world.at(x, y);
-    if (c.digOrder == 0 || !isDiggable(c.type)) return false;
-    return isTunnelCell(world, x + 1, y) || isTunnelCell(world, x - 1, y)
-        || isTunnelCell(world, x, y + 1) || isTunnelCell(world, x, y - 1);
-}
-
-// Parcours en largeur dans les galeries depuis (sx, sy) :
-// renvoie le front de taille le plus proche en suivant les galeries
-inline bool findDigTarget(const WorldGrid& world, int sx, int sy, int& tx, int& ty)
-{
-    const int R = 200;               // rayon de recherche
-    const int S = 2 * R + 1;         // taille de la zone explorée
-    std::vector<uint8_t> seen(S * S, 0);
-
-    std::queue<std::pair<int, int>> q;
-    q.push({ sx, sy });
-    seen[R * S + R] = 1;
-
-    const int dx[4] = { 1, -1, 0,  0 };
-    const int dy[4] = { 0,  0, 1, -1 };
-
-    while (!q.empty())
-    {
-        auto [x, y] = q.front();
-        q.pop();
-
-        for (int i = 0; i < 4; ++i)
-        {
-            int nx = x + dx[i];
-            int ny = y + dy[i];
-
-            // Une voisine est un front de taille : c'est le plus proche
-            if (isDigFront(world, nx, ny)) { tx = nx; ty = ny; return true; }
-
-            // Sinon, on continue d'explorer les galeries
-            int lx = nx - sx + R, ly = ny - sy + R;
-            if (lx < 0 || ly < 0 || lx >= S || ly >= S) continue;
-            if (seen[ly * S + lx]) continue;
-            if (!isTunnelCell(world, nx, ny)) continue;
-
-            seen[ly * S + lx] = 1;
-            q.push({ nx, ny });
-        }
-    }
-    return false;   // aucun travail accessible
-}
+// ======================= Mise à jour =======================
 
 inline void updateWorker(Worker& w, const WorldGrid& world, float dt)
 {
     // --- Travail : vérifier la cible actuelle, ou en chercher une ---
     if (w.hasTarget && !isDigFront(world, w.targetX, w.targetY))
-        w.hasTarget = false;                  // déjà creusée ou annulée
+    {
+        w.hasTarget = false;        // déjà creusée ou annulée
+        w.path.clear();
+        w.canClimb = false;
+    }
 
     if (!w.hasTarget)
     {
         w.searchTimer -= dt;
         if (w.searchTimer <= 0.0f)
         {
-            w.searchTimer = 0.5f;             // pas plus de 2 recherches par seconde
-            w.hasTarget = findDigTarget(world, w.x, w.y, w.targetX, w.targetY);
+            w.searchTimer = 0.5f;   // pas plus de 2 recherches par seconde
+            if (findDigJob(world, w.x, w.y, w.targetX, w.targetY, w.path))
+            {
+                w.hasTarget = true;
+                w.pathPos = 0;
+                w.canClimb = true; // pendant la tâche, elle peut grimper
+            }
         }
     }
 
-    // Demi-tour aléatoire de temps en temps
-    w.turnTimer -= dt;
-    if (w.turnTimer <= 0.0f)
+    // --- Promenade : demi-tour aléatoire (seulement sans tâche) ---
+    if (!w.hasTarget)
     {
-        w.o.fx = -w.o.fx;
-        w.o.fy = -w.o.fy;
-        w.turnTimer = (float)GetRandomValue(20, 60) / 10.0f;   // 2 à 6 secondes
+        w.turnTimer -= dt;
+        if (w.turnTimer <= 0.0f)
+        {
+            w.o.fx = -w.o.fx;
+            w.o.fy = -w.o.fy;
+            w.turnTimer = (float)GetRandomValue(20, 60) / 10.0f;
+        }
     }
 
-    // Avance d'un nombre entier de pas selon la vitesse
+    // --- Déplacement ---
     w.progress += WORKER_SPEED * dt;
     while (w.progress >= 1.0f)
     {
-        stepWorker(w, world);
+        if (w.hasTarget)
+        {
+            if (w.pathPos < w.path.size()) followPathStep(w, world);
+            // sinon : arrivée au front de taille, elle attend (creusement : étape suivante)
+        }
+        else
+        {
+            stepWorker(w, world);
+        }
         w.progress -= 1.0f;
     }
 
-    // L'angle affiché rejoint en douceur l'angle de la surface
-    // Au sol (promenade) : on suit seulement la pente du sol, pas les murs voisins
+    // --- Angle affiché ---
     float target = (!w.canClimb && w.o.gy == 1)
-                 ? floorSlopeAngle(world, w.x, w.y)
-                 : surfaceAngle(world, w.x, w.y, w.angle);
+        ? floorSlopeAngle(world, w.x, w.y)          // promenade : pente du sol
+        : surfaceAngle(world, w.x, w.y, w.angle);   // tâche : suit les parois
     float diff = target - w.angle;
-    while (diff > 180.0f) diff -= 360.0f;   // toujours tourner par le plus court chemin
+    while (diff > 180.0f) diff -= 360.0f;
     while (diff < -180.0f) diff += 360.0f;
     w.angle += diff * std::min(1.0f, dt * 12.0f);
 }
 
-// ---------- Dessin ----------
+// ======================= Dessin =======================
 
 inline void drawWorker(const Worker& w, int camX, int camY, float light)
 {
@@ -305,6 +413,6 @@ inline void drawWorker(const Worker& w, int camX, int camY, float light)
     Rectangle dst{ w.x - camX + 0.5f, w.y - camY + 0.5f, (float)tex.width, (float)tex.height };
     Vector2   origin{ tex.width / 2.0f, tex.height - 0.5f };   // pivot = pieds
 
-    unsigned char l = (unsigned char)(std::max(light, 0.35f) * 255.0f);   // toujours lisible
+    unsigned char l = (unsigned char)(std::max(light, 0.35f) * 255.0f);
     DrawTexturePro(tex, src, dst, origin, w.angle, Color{ l, l, l, 255 });
 }
