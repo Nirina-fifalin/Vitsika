@@ -37,7 +37,7 @@ int main()
     carveRoom(world, founding, foundX, foundY);
 
     // Champignon luminescent posé sur le sol de la loge, un peu à droite du centre
-    int mushX = startX + 14;
+    int mushX = startX + 11;
     int mushY = foundY + founding.height() - 1;
     std::vector<LightSource> lights = { { mushX, mushY - 3, 40.0f } };
 
@@ -116,6 +116,7 @@ int main()
 
         // --- Déplacement caméra : vitesse constante à l'écran, quel que soit le zoom ---
         float dt = GetFrameTime();
+        updateQueen(queen, dt);
         float speed = (CAM_SPEED / zoom) * (IsKeyDown(KEY_LEFT_SHIFT) ? 3.0f : 1.0f);
 
         if (IsKeyDown(KEY_LEFT) || IsKeyDown(KEY_A)) camX -= speed * dt;

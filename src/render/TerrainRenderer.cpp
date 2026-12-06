@@ -137,7 +137,7 @@ namespace
         if (depth <= 0) return Color{ 0, 0, 0, 0 };   // ciel : aucune obscurité
         float sky = std::clamp(1.0f - (float)depth / LIGHT_FADE, 0.0f, 1.0f);
 
-        glow *= 0.8f;   // une lueur, pas un projecteur
+        glow *= 1.0f;   // lueur projecteur
 
         // 2. On garde la plus forte, découpée en paliers
         float light = std::max(sky, glow);

@@ -1,5 +1,6 @@
 #pragma once
 #include "raylib.h"
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -9,10 +10,12 @@ struct Queen
     float x = 0.0f;           // milieu des pieds, en cellules
     float y = 0.0f;           // rangée du sol sur laquelle elle se tient
     bool  facingRight = true;
+    bool  lying = true;       // couchée, épuisée (début de partie)
+    float time = 0.0f;       // horloge pour les animations
 };
 
-// Sprite de la Reine, tournée vers la droite (24 x 13)
-inline const std::vector<std::string>& queenSprite()
+// Sprite debout, tournée vers la droite (24 x 13)
+inline const std::vector<std::string>& queenStandingSprite()
 {
     static const std::vector<std::string> sprite =
     {
@@ -33,6 +36,24 @@ inline const std::vector<std::string>& queenSprite()
     return sprite;
 }
 
+// Sprite couchée sur le ventre, pattes repliées, antennes tombantes (24 x 9)
+inline const std::vector<std::string>& queenLyingSprite()
+{
+    static const std::vector<std::string> sprite =
+    {
+        "...kkkkkk...............",
+        "..kbbbbbbk..............",
+        ".kbhhbbbbbk..kkk........",
+        "kbhbbbbbbbbk.kbbbk..kkk.",
+        "kbbbbbbbbbbkkkbbbkkkbbhk",
+        "kdbbbbbbbbdkdkbbbbkbbebk",
+        ".kddbbbbddk..kddddkbbbkk",
+        "..kkkddkkk..kkkkkk.kkkk.",
+        "....kk.kk..k.k..k.k...kk",
+    };
+    return sprite;
+}
+
 // Couleur associée à chaque caractère du sprite
 inline Color spriteColor(char ch)
 {
@@ -47,10 +68,16 @@ inline Color spriteColor(char ch)
     }
 }
 
+// Avance les animations de la Reine
+inline void updateQueen(Queen& q, float dt)
+{
+    q.time += dt;
+}
+
 // Dessine la Reine dans le canvas (camX, camY = coin haut-gauche de la vue)
 inline void drawQueen(const Queen& q, int camX, int camY)
 {
-    const std::vector<std::string>& spr = queenSprite();
+    const std::vector<std::string>& spr = q.lying ? queenLyingSprite() : queenStandingSprite();
     const int h = (int)spr.size();
     const int w = (int)spr[0].size();
 
@@ -58,12 +85,34 @@ inline void drawQueen(const Queen& q, int camX, int camY)
     const int left = (int)q.x - w / 2 - camX;
     const int top = (int)q.y - h + 1 - camY;
 
+    // Lit le sprite en tenant compte de l'orientation
+    auto pixelAt = [&](int rx, int ry) {
+        return spr[ry][q.facingRight ? rx : (w - 1 - rx)];
+        };
+
     for (int ry = 0; ry < h; ++ry)
         for (int rx = 0; rx < w; ++rx)
         {
-            // Tournée vers la gauche : on lit le dessin à l'envers
-            char ch = spr[ry][q.facingRight ? rx : (w - 1 - rx)];
-            if (ch == '.') continue;
-            DrawPixel(left + rx, top + ry, spriteColor(ch));
+            char ch = pixelAt(rx, ry);
+            if (ch != '.') DrawPixel(left + rx, top + ry, spriteColor(ch));
         }
+
+    // Respiration faible (couchée) : brève inspiration toutes les 3 secondes
+    if (q.lying)
+    {
+        const float PI_F = 3.14159265f;
+        bool inhale = std::sin(q.time * 2.0f * PI_F / 3.0f) > 0.5f;
+        if (inhale)
+        {
+            // Le haut de l'abdomen remonte d'une cellule : il "gonfle"
+            const int ABDOMEN_W = 12;   // colonnes de l'abdomen (côté arrière)
+            for (int ry = 0; ry <= 3; ++ry)
+                for (int i = 0; i < ABDOMEN_W; ++i)
+                {
+                    int rx = q.facingRight ? i : (w - 1 - i);   // l'abdomen est toujours à l'arrière
+                    char ch = spr[ry][i];
+                    if (ch != '.') DrawPixel(left + rx, top + ry - 1, spriteColor(ch));
+                }
+        }
+    }
 }
