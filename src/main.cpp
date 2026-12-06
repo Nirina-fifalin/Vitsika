@@ -9,6 +9,7 @@
 #include "world/Pathfinding.h"
 #include "render/TerrainRenderer.h"
 #include "entities/Queen.h"
+#include "entities/Worker.h"
 
 constexpr int MIN_ZOOM = 8;   // 1 pixel écran par cellule (vue stratégique)
 constexpr int MAX_ZOOM = 20;   // 6x6 pixels écran par cellule (très proche)
@@ -46,6 +47,12 @@ int main()
     queen.x = (float)(startX - 4);
     queen.y = (float)mushY;          // même rangée de sol que le champignon
     queen.facingRight = true;
+
+    // --- Premières ouvrières (nanitiques), sur le sol de la loge ---
+    std::vector<Worker> workers;
+    workers.push_back({ (float)(startX - 14), mushY,  1, 2.5f });
+    workers.push_back({ (float)(startX + 2), mushY, -1, 4.0f });
+    workers.push_back({ (float)(startX + 16), mushY, -1, 3.2f });
 
     TerrainRenderer terrain;
     terrain.setLights(lights);
@@ -117,6 +124,7 @@ int main()
         // --- Déplacement caméra : vitesse constante à l'écran, quel que soit le zoom ---
         float dt = GetFrameTime();
         updateQueen(queen, dt);
+        for (Worker& w : workers) updateWorker(w, world, dt);
         float speed = (CAM_SPEED / zoom) * (IsKeyDown(KEY_LEFT_SHIFT) ? 3.0f : 1.0f);
 
         if (IsKeyDown(KEY_LEFT) || IsKeyDown(KEY_A)) camX -= speed * dt;
@@ -233,6 +241,10 @@ int main()
         // Reine : après l'obscurité, avec la lumière de l'endroit où elle se trouve
         drawQueen(queen, (int)camX, (int)camY,
             terrain.lightAt((int)queen.x, (int)queen.y - 4));
+
+        // Ouvrières : après l'obscurité, avec la lumière de leur emplacement
+        for (const Worker& w : workers)
+            drawWorker(w, (int)camX, (int)camY, terrain.lightAt((int)w.x, w.y - 3));
 
         // Champignon luminescent (dessiné après l'obscurité pour briller dans le noir)
         {
