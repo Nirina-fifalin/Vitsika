@@ -50,9 +50,9 @@ int main()
 
     // --- Premières ouvrières (nanitiques), sur le sol de la loge ---
     std::vector<Worker> workers;
-    workers.push_back({ (float)(startX - 14), mushY,  1, 2.5f });
-    workers.push_back({ (float)(startX + 2), mushY, -1, 4.0f });
-    workers.push_back({ (float)(startX + 16), mushY, -1, 3.2f });
+    workers.push_back(makeWorker(startX - 14, mushY, 1, 2.5f));
+    workers.push_back(makeWorker(startX + 2, mushY, -1, 4.0f));
+    workers.push_back(makeWorker(startX + 16, mushY, -1, 3.2f));
 
     TerrainRenderer terrain;
     terrain.setLights(lights);
@@ -242,9 +242,10 @@ int main()
         drawQueen(queen, (int)camX, (int)camY,
             terrain.lightAt((int)queen.x, (int)queen.y - 4));
 
-        // Ouvrières : après l'obscurité, avec la lumière de leur emplacement
+        // Ouvrières : lumière mesurée au milieu du corps (3 cellules au-dessus des pattes)
         for (const Worker& w : workers)
-            drawWorker(w, (int)camX, (int)camY, terrain.lightAt((int)w.x, w.y - 3));
+            drawWorker(w, (int)camX, (int)camY,
+                terrain.lightAt(w.x - w.o.gx * 3, w.y - w.o.gy * 3));
 
         // Champignon luminescent (dessiné après l'obscurité pour briller dans le noir)
         {
