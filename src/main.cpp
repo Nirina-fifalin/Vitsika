@@ -147,6 +147,7 @@ int main()
         if (IsKeyPressed(KEY_TWO))   selectedRoom = 1;
         if (IsKeyPressed(KEY_THREE)) selectedRoom = 2;
         if (IsKeyPressed(KEY_FOUR))  selectedRoom = 3;
+        if (IsKeyPressed(KEY_FIVE))  selectedRoom = 4;
         if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) selectedRoom = -1;
 
         // --- Position et validité du fantôme (en coordonnées de la carte) ---

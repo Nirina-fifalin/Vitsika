@@ -11,13 +11,16 @@ struct PlacedRoom
     int      originY;
 };
 
+// Vérifie si une salle peut être posée avec son coin haut-gauche en (originX, originY)
 inline bool canPlaceRoom(const WorldGrid& world, const RoomTemplate& room,
     int originX, int originY)
 {
+    bool touchesSky = false;   // une cellule de la salle a-t-elle le ciel juste au-dessus ?
+
     for (int ry = 0; ry < room.height(); ++ry)
         for (int rx = 0; rx < room.width(); ++rx)
         {
-            if (room.shape[ry][rx] == '.') continue;   // cellule non concernée
+            if (room.shape[ry][rx] == '.') continue;
 
             int x = originX + rx;
             int y = originY + ry;
@@ -34,8 +37,13 @@ inline bool canPlaceRoom(const WorldGrid& world, const RoomTemplate& room,
             // La citerne doit être entièrement dans l'argile (imperméable)
             if (room.type == RoomType::Cistern && t != CellType::Clay && t != CellType::DeepClay)
                 return false;
+
+            if (y > 0 && world.at(x, y - 1).type == CellType::Sky) touchesSky = true;
         }
-    return true;
+
+    // L'Entrée DOIT s'ouvrir sur la surface ; les autres salles NE DOIVENT PAS
+    if (room.type == RoomType::Entrance) return touchesSky;
+    return !touchesSky;
 }
 
 // Marque toutes les cellules de la salle comme "à creuser"

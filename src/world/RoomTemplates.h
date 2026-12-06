@@ -10,6 +10,7 @@ enum class RoomType : uint8_t
     Granary,        // Grenier
     Brood,          // Couvain
     Cistern,         // Citerne
+    Entrance,        // Entrée : seul bâtiment relié à la surface
     FoundingChamber // Loge de fondation (départ de la partie, non constructible)
 };
 
@@ -62,17 +63,37 @@ inline std::vector<std::string> makeEllipseShape(int w, int h, bool bowl)
     return rows;
 }
 
+// Entonnoir d'entrée : une cuvette dont le point de raccordement 'E' est EN BAS
+// (le couloir descend vers la colonie)
+inline std::vector<std::string> makeEntranceShape(int w, int h)
+{
+    std::vector<std::string> rows = makeEllipseShape(w, h, true);
+    const int mid = w / 2;
+
+    // Retirer le 'E' placé en haut par makeEllipseShape
+    for (std::string& r : rows)
+        for (char& c : r)
+            if (c == 'E') c = '#';
+
+    // Placer 'E' sur la cellule la plus basse de la colonne centrale
+    for (int y = h - 1; y >= 0; --y)
+        if (rows[y][mid] == '#') { rows[y][mid] = 'E'; break; }
+
+    return rows;
+}
+
 // Liste de tous les gabarits (créée une seule fois)
 inline const std::vector<RoomTemplate>& roomTemplates()
 {
     static const std::vector<RoomTemplate> templates =
     {
-        //  type                    nom               max   forme (largeur, hauteur, cuvette ?)
-        { RoomType::RoyalChamber, "Chambre royale",  1,  makeEllipseShape(60, 24, false) },
-        { RoomType::Granary,      "Grenier",        -1,  makeEllipseShape(48, 20, false) },
-        { RoomType::Brood,        "Couvain",        -1,  makeEllipseShape(36, 18, false) },
-        { RoomType::Cistern,      "Citerne",        -1,  makeEllipseShape(30, 24, true)  },
-        { RoomType::FoundingChamber, "Loge de fondation", 0, makeEllipseShape(48, 18, false) },
+        //  type                     nom               max   forme (largeur, hauteur, cuvette ?)
+        { RoomType::RoyalChamber,    "Chambre royale",    1,  makeEllipseShape(60, 24, false) },
+        { RoomType::Granary,         "Grenier",          -1,  makeEllipseShape(48, 20, false) },
+        { RoomType::Brood,           "Couvain",          -1,  makeEllipseShape(36, 18, false) },
+        { RoomType::Cistern,         "Citerne",          -1,  makeEllipseShape(30, 24, true)  },
+        { RoomType::Entrance,        "Entree",           -1,  makeEntranceShape(15, 10)       },
+        { RoomType::FoundingChamber, "Loge de fondation", 0,  makeEllipseShape(48, 18, false) },
     };
     return templates;
 }

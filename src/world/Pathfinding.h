@@ -9,11 +9,11 @@
 constexpr int PATH_BLOCK = 3;   // taille d'un bloc de la grille simplifiée
 constexpr int CORRIDOR_RADIUS = 4;   // couloir de 2*4+1 = 9 cellules de large
 
-// Cellule où le couloir peut se raccorder au réseau existant
+// Cellule où un couloir peut se raccorder au réseau de la colonie.
+// Le ciel n'en fait PAS partie : seule l'Entrée s'ouvre sur la surface.
 inline bool isCorridorGoal(const Cell& c)
 {
-    return c.type == CellType::Sky        // la surface
-        || c.type == CellType::TunnelAir  // une galerie déjà creusée
+    return c.type == CellType::TunnelAir  // une galerie déjà creusée (ex. la loge)
         || c.digOrder != 0;               // une salle ou un couloir déjà prévu
 }
 
