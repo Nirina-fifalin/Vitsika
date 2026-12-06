@@ -22,9 +22,29 @@ namespace
         return Color{ ch(base.r), ch(base.g), ch(base.b), 255 };
     }
 
+    // Multiplie une couleur par un facteur (0.5 = deux fois plus sombre)
+    Color scaleColor(Color c, float f)
+    {
+        return Color{ (unsigned char)(c.r * f), (unsigned char)(c.g * f),
+                      (unsigned char)(c.b * f), 255 };
+    }
+
+    Color cellColor(const Cell& c);   // déclarée ici, définie juste en dessous
+
     // Couleur de base d'une cellule (sans tenir compte des voisines)
     Color cellColor(const Cell& c)
     {
+        // Galerie ou grotte : on voit la paroi de fond, assombrie
+        if (c.type == CellType::TunnelAir || c.type == CellType::Cave)
+        {
+            if (c.wall != CellType::Sky && c.wall != CellType::TunnelAir && c.wall != CellType::Cave)
+            {
+                Cell back = c;
+                back.type = c.wall;                    // couleur de la matière d'origine
+                return scaleColor(cellColor(back), 0.5f);
+            }
+        }
+
         Color base;
         switch (c.type)
         {

@@ -70,8 +70,9 @@ inline void carveRoom(WorldGrid& world, const RoomTemplate& room, int originX, i
             int y = originY + ry;
             if (!world.inBounds(x, y)) continue;
             Cell& c = world.at(x, y);
+            if (c.type != CellType::TunnelAir) c.wall = c.type;   // retenir la matière creusée
             c.type = CellType::TunnelAir;
             c.digOrder = 0;
-            c.shade = 0;
+            // on garde c.shade : la paroi de fond conserve son grain
         }
 }

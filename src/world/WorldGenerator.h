@@ -101,9 +101,12 @@ inline void generateWorld(WorldGrid& world, int seed)
                 c.type = CellType::Bedrock;
             }
 
+            // Paroi de fond : la matière elle-même (les grottes sont creusées dans la roche)
+            c.wall = (c.type == CellType::Cave) ? CellType::Rock : c.type;
+
             // Texture : seulement pour les cellules solides
             c.shade = 0;
-            if (c.type != CellType::Sky && c.type != CellType::Cave)
+            if (c.type != CellType::Sky)
             {
                 if (patchNoise.GetNoise(fx, fy) > 0.3f) c.shade = 1;   // plaque
 

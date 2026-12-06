@@ -38,9 +38,10 @@ inline bool isDiggable(CellType t) { return digCostOf(t) > 0; }
 struct Cell
 {
     CellType type = CellType::Sky;
-    uint8_t  water = 0;  // quantité d'eau 0..255 (servira plus tard)
-    uint8_t  digOrder = 0;  // 1 = marquée à creuser par le joueur
-    uint8_t  shade = 0;  // petite variation de couleur pour le rendu
+    CellType wall = CellType::Sky;   // matière en arrière-plan (paroi de fond)
+    uint8_t  water = 0;
+    uint8_t  digOrder = 0;
+    uint8_t  shade = 0;
 };
 
 class WorldGrid
