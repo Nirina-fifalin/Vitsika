@@ -2,6 +2,7 @@
 #include "raylib.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <queue>
 #include <string>
 #include <utility>
@@ -34,6 +35,11 @@ struct Worker
     std::vector<int> path;        // chemin à suivre (index de cellules)
     size_t pathPos = 0;       // prochaine étape du chemin
     float  digTimer = 0.0f;    // temps passé à creuser la cellule actuelle
+
+    // Retour au nid (quand il n'y a plus de travail)
+    int    homeX = 0;                 // point de repos dans le nid (sol de la loge)
+    int    homeY = 0;
+    bool   goingHome = false;         // en train de rentrer au nid ?
 };
 
 constexpr float WORKER_SPEED = 12.0f;   // pas par seconde
@@ -263,6 +269,59 @@ inline bool findDigJob(const WorldGrid& world, int sx, int sy,
 }
 
 // Avance d'une cellule sur le chemin, et recalcule la surface d'appui
+// Parcours en largeur sur les cellules praticables jusqu'au nid :
+// une cellule de sol à moins de 4 cellules du point de repos (homeX, homeY)
+inline bool findHomePath(const WorldGrid& world, int sx, int sy,
+                         int homeX, int homeY, std::vector<int>& path)
+{
+    const int R = 300;                    // le nid peut être loin (surface)
+    const int S = 2 * R + 1;
+    std::vector<int> parent(S * S, -2);   // -2 = pas encore vue, -1 = départ
+
+    const int start = R * S + R;
+    parent[start] = -1;
+    std::queue<int> q;
+    q.push(start);
+
+    const int dx[8] = { 1, -1, 0,  0, 1,  1, -1, -1 };
+    const int dy[8] = { 0,  0, 1, -1, 1, -1,  1, -1 };
+
+    while (!q.empty())
+    {
+        int li = q.front();
+        q.pop();
+        int x = sx + (li % S) - R;
+        int y = sy + (li / S) - R;
+
+        // Arrivée : du sol, près du point de repos
+        if (std::abs(x - homeX) <= 4 && std::abs(y - homeY) <= 1 && isStandable(world, x, y))
+        {
+            path.clear();
+            for (int c = li; parent[c] != -1; c = parent[c])
+            {
+                int cx = sx + (c % S) - R;
+                int cy = sy + (c / S) - R;
+                path.push_back(cy * world.width() + cx);
+            }
+            std::reverse(path.begin(), path.end());
+            return true;
+        }
+
+        for (int i = 0; i < 8; ++i)
+        {
+            int nlx = (li % S) + dx[i];
+            int nly = (li / S) + dy[i];
+            if (nlx < 0 || nly < 0 || nlx >= S || nly >= S) continue;
+            int nli = nly * S + nlx;
+            if (parent[nli] != -2) continue;
+            if (!isWalkable(world, sx + nlx - R, sy + nly - R)) continue;
+            parent[nli] = li;
+            q.push(nli);
+        }
+    }
+    return false;
+}
+
 inline void followPathStep(Worker& w, const WorldGrid& world)
 {
     int idx = w.path[w.pathPos++];
@@ -341,21 +400,44 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
 {
     // Chercher un front de taille depuis la position actuelle
     auto acquireJob = [&]() -> bool
+    {
+        if (!findDigJob(world, w.x, w.y, w.targetX, w.targetY, w.path)) return false;
+        w.hasTarget = true;
+        w.goingHome = false;    // le travail passe avant le retour au nid
+        w.pathPos   = 0;
+        w.canClimb  = true;     // pendant la tâche, elle peut grimper
+        w.digTimer  = 0.0f;
+        return true;
+    };
+
+    // Déjà au nid ? (sur le sol, près du point de repos)
+    auto atHome = [&]() -> bool
+    {
+        return std::abs(w.x - w.homeX) <= 22 && std::abs(w.y - w.homeY) <= 3 && w.o.gy == 1;
+    };
+
+    // Plus de travail : rentrer au nid si on n'y est pas
+    auto goHome = [&]()
+    {
+        if (atHome() || w.goingHome) { if (!w.goingHome) w.canClimb = false; return; }
+        if (findHomePath(world, w.x, w.y, w.homeX, w.homeY, w.path))
         {
-            if (!findDigJob(world, w.x, w.y, w.targetX, w.targetY, w.path)) return false;
-            w.hasTarget = true;
-            w.pathPos = 0;
-            w.canClimb = true;     // pendant la tâche, elle peut grimper
-            w.digTimer = 0.0f;
-            return true;
-        };
+            w.goingHome = true;
+            w.pathPos   = 0;
+            w.canClimb  = true;     // pour rentrer, elle peut grimper
+        }
+        else
+        {
+            w.canClimb = false;     // aucun chemin : promenade sur place
+        }
+    };
 
     // --- La cible a disparu (creusée par une autre, ou plan annulé) ---
     if (w.hasTarget && !isDigFront(world, w.targetX, w.targetY))
     {
         w.hasTarget = false;
         w.path.clear();
-        if (!acquireJob()) w.canClimb = false;   // plus de travail : promenade
+        if (!acquireJob()) goHome();
     }
 
     // --- Sans travail : chercher de temps en temps ---
@@ -365,7 +447,7 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
         if (w.searchTimer <= 0.0f)
         {
             w.searchTimer = 0.5f;
-            acquireJob();
+            if (!acquireJob()) goHome();
         }
     }
 
@@ -378,20 +460,20 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
 
         if (w.digTimer >= needed)
         {
-            cell.wall = cell.type;            // la paroi de fond garde la matière
-            cell.type = CellType::TunnelAir;
+            cell.wall     = cell.type;            // la paroi de fond garde la matière
+            cell.type     = CellType::TunnelAir;
             cell.digOrder = 0;
             dugCells.push_back(w.targetY * world.width() + w.targetX);
 
             w.hasTarget = false;
             w.path.clear();
-            w.digTimer = 0.0f;
-            if (!acquireJob()) w.canClimb = false;   // enchaîner tout de suite
+            w.digTimer  = 0.0f;
+            if (!acquireJob()) goHome();          // enchaîner, sinon rentrer
         }
     }
 
-    // --- Promenade : demi-tour aléatoire (seulement sans tâche) ---
-    if (!w.hasTarget)
+    // --- Promenade : demi-tour aléatoire (seulement au repos) ---
+    if (!w.hasTarget && !w.goingHome)
     {
         w.turnTimer -= dt;
         if (w.turnTimer <= 0.0f)
@@ -410,6 +492,22 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
         {
             if (w.pathPos < w.path.size()) followPathStep(w, world);
         }
+        else if (w.goingHome)
+        {
+            if (w.pathPos < w.path.size())
+            {
+                followPathStep(w, world);
+            }
+            else
+            {
+                // Arrivée au nid : retour à la promenade, au sol
+                w.goingHome = false;
+                w.canClimb  = false;
+                w.path.clear();
+                w.o.gx = 0;  w.o.gy = 1;
+                w.o.fy = 0;  if (w.o.fx == 0) w.o.fx = 1;
+            }
+        }
         else
         {
             stepWorker(w, world);
@@ -419,13 +517,14 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
 
     // --- Angle affiché ---
     float target = (!w.canClimb && w.o.gy == 1)
-        ? floorSlopeAngle(world, w.x, w.y)
-        : surfaceAngle(world, w.x, w.y, w.angle);
+                 ? floorSlopeAngle(world, w.x, w.y)
+                 : surfaceAngle(world, w.x, w.y, w.angle);
     float diff = target - w.angle;
-    while (diff > 180.0f) diff -= 360.0f;
+    while (diff >  180.0f) diff -= 360.0f;
     while (diff < -180.0f) diff += 360.0f;
     w.angle += diff * std::min(1.0f, dt * 12.0f);
 }
+
 
 // ======================= Dessin =======================
 

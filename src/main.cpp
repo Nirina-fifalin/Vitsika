@@ -54,6 +54,7 @@ int main()
     workers.push_back(makeWorker(startX - 14, mushY, 1, 2.5f));
     workers.push_back(makeWorker(startX + 2, mushY, -1, 4.0f));
     workers.push_back(makeWorker(startX + 16, mushY, -1, 3.2f));
+    for (Worker& w : workers) { w.homeX = startX; w.homeY = mushY; }   // point de repos : sol de la loge
 
     TerrainRenderer terrain;
     terrain.setLights(lights);
