@@ -15,6 +15,7 @@ int main()
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
     InitWindow(VIRTUAL_W * 3, VIRTUAL_H * 3, "Vitsika");
     SetWindowMinSize(VIRTUAL_W, VIRTUAL_H);
+    ToggleBorderlessWindowed(); // démarrage en plein écran (F11 pour revenir en fenêtre)
     //SetTargetFPS(60);
 
     RenderTexture2D canvas = LoadRenderTexture(VIRTUAL_W, VIRTUAL_H);
