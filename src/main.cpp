@@ -23,20 +23,29 @@ int main()
     WorldGrid world(3600, 1800);
     generateWorld(world, 1337);
 
-    TerrainRenderer terrain;
-    terrain.init(world);
-
-    // --- Caméra & zoom ---
-    int zoom = 10;              // taille d'une cellule à l'écran, en pixels
-
-    // --- Point de départ : milieu de la carte, 70 cellules sous la surface ---
+    // --- Loge de fondation : milieu de la carte, 160 cellules sous la surface ---
     int startX = world.width() / 2;
     int surfaceY = 0;
     while (surfaceY < world.height() && world.at(startX, surfaceY).type == CellType::Sky)
         ++surfaceY;
-    int startY = surfaceY + 70;
+    int startY = surfaceY + 160;
 
-    // La caméra est centrée sur ce point
+    const RoomTemplate& founding = templateOf(RoomType::FoundingChamber);
+    int foundX = startX - founding.width() / 2;
+    int foundY = startY - founding.height() / 2;
+    carveRoom(world, founding, foundX, foundY);
+
+    // Champignon luminescent posé sur le sol de la loge, un peu à droite du centre
+    int mushX = startX + 8;
+    int mushY = foundY + founding.height() - 1;
+    std::vector<LightSource> lights = { { mushX, mushY - 3, 40.0f } };
+
+    TerrainRenderer terrain;
+    terrain.setLights(lights);
+    terrain.init(world);
+
+    // --- Caméra & zoom (centrée sur la loge) ---
+    int zoom = 10;              // taille d'une cellule à l'écran, en pixels
     float camX = startX - (GetScreenWidth() / zoom) / 2.0f;
     float camY = startY - (GetScreenHeight() / zoom) / 2.0f;
     const float CAM_SPEED = 800.0f; // pixels ÉCRAN par seconde
@@ -48,14 +57,15 @@ int main()
     // --- Salles ---
     int selectedRoom = -1;            // -1 = aucune salle sélectionnée
     std::vector<PlacedRoom> rooms;    // salles posées par le joueur
+    rooms.push_back({ RoomType::FoundingChamber, foundX, foundY });
 
-    // Aperçu du couloir (recalculé seulement quand le fantôme bouge)
+    // Aperçu du couloir (recalculé seulement quand le fantôme s'arrête)
     std::vector<int> previewPath;
-    int lastOriginX = INT_MIN;
-    int lastOriginY = INT_MIN;
-    int lastRoom = -1;
-    float stillTime = 0.0f;   // temps depuis le dernier déplacement du fantôme
-    bool  pathPending = false;  // un calcul de couloir est en attente
+    int   lastOriginX = INT_MIN;
+    int   lastOriginY = INT_MIN;
+    int   lastRoom = -1;
+    float stillTime = 0.0f;
+    bool  pathPending = false;
 
     while (!WindowShouldClose())
     {
@@ -211,6 +221,17 @@ int main()
         ClearBackground(BLACK);
         terrain.draw((int)camX, (int)camY, viewW, viewH);          // 1. le terrain
         terrain.drawDarkness((int)camX, (int)camY, viewW, viewH);  // 2. l'obscurité par-dessus
+
+        // Champignon luminescent (dessiné après l'obscurité pour briller dans le noir)
+        {
+            int px = mushX - (int)camX;
+            int py = mushY - (int)camY;
+            Color stem = Color{ 150, 210, 220, 255 };
+            Color cap = Color{ 80, 225, 255, 255 };
+            DrawRectangle(px, py - 3, 1, 3, stem);   // pied
+            DrawRectangle(px - 2, py - 5, 5, 2, cap);    // chapeau
+            DrawRectangle(px - 1, py - 6, 3, 1, cap);    // sommet du chapeau
+        }
 
         // Aperçu du couloir : lignes jaunes entre les points du chemin
         for (size_t i = 1; i < previewPath.size(); ++i)

@@ -9,7 +9,8 @@ enum class RoomType : uint8_t
     RoyalChamber,   // Chambre royale
     Granary,        // Grenier
     Brood,          // Couvain
-    Cistern         // Citerne
+    Cistern,         // Citerne
+    FoundingChamber // Loge de fondation (départ de la partie, non constructible)
 };
 
 // Gabarit d'une salle : '#' = à creuser, 'E' = entrée, '.' = rien
@@ -71,6 +72,15 @@ inline const std::vector<RoomTemplate>& roomTemplates()
         { RoomType::Granary,      "Grenier",        -1,  makeEllipseShape(48, 20, false) },
         { RoomType::Brood,        "Couvain",        -1,  makeEllipseShape(36, 18, false) },
         { RoomType::Cistern,      "Citerne",        -1,  makeEllipseShape(30, 24, true)  },
+        { RoomType::FoundingChamber, "Loge de fondation", 0, makeEllipseShape(40, 16, false) },
     };
     return templates;
+}
+
+// Retrouve le gabarit d'un type de salle
+inline const RoomTemplate& templateOf(RoomType type)
+{
+    for (const RoomTemplate& t : roomTemplates())
+        if (t.type == type) return t;
+    return roomTemplates()[0];   // ne devrait jamais arriver
 }

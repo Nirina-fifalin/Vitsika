@@ -58,3 +58,20 @@ inline int countRooms(const std::vector<PlacedRoom>& rooms, RoomType type)
         if (r.type == type) ++n;
     return n;
 }
+
+// Creuse immédiatement toutes les cellules de la salle (sans passer par les fourmis)
+inline void carveRoom(WorldGrid& world, const RoomTemplate& room, int originX, int originY)
+{
+    for (int ry = 0; ry < room.height(); ++ry)
+        for (int rx = 0; rx < room.width(); ++rx)
+        {
+            if (room.shape[ry][rx] == '.') continue;
+            int x = originX + rx;
+            int y = originY + ry;
+            if (!world.inBounds(x, y)) continue;
+            Cell& c = world.at(x, y);
+            c.type = CellType::TunnelAir;
+            c.digOrder = 0;
+            c.shade = 0;
+        }
+}

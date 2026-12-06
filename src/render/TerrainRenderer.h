@@ -3,6 +3,14 @@
 #include <vector>
 #include "world/WorldGrid.h"
 
+// Source de lumière ponctuelle (champignon luminescent...)
+struct LightSource
+{
+    int   x;
+    int   y;
+    float radius;   // portée en cellules
+};
+
 // Convertit la grille en textures GPU (terrain + obscurité) et dessine la partie visible
 class TerrainRenderer
 {
@@ -13,6 +21,7 @@ public:
 
     void draw(int camX, int camY, int viewW, int viewH) const;          // terrain
     void drawDarkness(int camX, int camY, int viewW, int viewH) const;  // obscurité par-dessus
+    void setLights(const std::vector<LightSource>& lights) { m_lights = lights; }
 
     void unload();                          // libère les textures (avant CloseWindow)
 
@@ -22,4 +31,6 @@ private:
 
     Texture2D          m_darkTexture{};
     std::vector<Color> m_darkPixels;
+
+    std::vector<LightSource> m_lights;
 };

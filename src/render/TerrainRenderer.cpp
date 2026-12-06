@@ -105,22 +105,35 @@ namespace
         return world.height();
     }
 
-    // Couleur de la couche d'obscurité pour une cellule (noir bleuté + transparence)
-    Color darknessColor(const WorldGrid& world, int x, int y, int surfaceY)
+    // Couleur de la couche d'obscurité pour une cellule
+    Color darknessColor(const WorldGrid& world, int x, int y, int surfaceY,
+        const std::vector<LightSource>& lights)
     {
+        // 1. Lumière du jour : forte en surface, nulle en profondeur
         int depth = y - surfaceY;
         if (depth <= 0) return Color{ 0, 0, 0, 0 };   // ciel : aucune obscurité
+        float sky = std::clamp(1.0f - (float)depth / LIGHT_FADE, 0.0f, 1.0f);
 
-        // Lumière de 1 (surface) à 0 (profondeur), découpée en paliers
-        float light = 1.0f - (float)depth / LIGHT_FADE;
-        light = std::clamp(light, 0.0f, 1.0f);
+        // 2. Lumière des champignons : forte au centre, nulle à la portée max
+        float glow = 0.0f;
+        for (const LightSource& l : lights)
+        {
+            float dx = (float)(x - l.x);
+            float dy = (float)(y - l.y);
+            float d = std::sqrt(dx * dx + dy * dy);
+            if (d < l.radius) glow = std::max(glow, 1.0f - d / l.radius);
+        }
+        glow *= 0.8f;   // une lueur, pas un projecteur
+
+        // 3. On garde la plus forte, découpée en paliers
+        float light = std::max(sky, glow);
         light = std::floor(light * LIGHT_STEPS) / LIGHT_STEPS;
 
         unsigned char alpha = (unsigned char)((1.0f - light) * 255.0f);
-
-        // Les plans de construction restent faiblement visibles
         if (world.at(x, y).digOrder != 0) alpha = std::min(alpha, PLAN_MAX_DARK);
 
+        // Teinte bleu-vert là où la lueur du champignon domine
+        if (glow > sky) return Color{ 0, 28, 40, alpha };
         return Color{ 8, 6, 12, alpha };
     }
 }
@@ -151,7 +164,7 @@ void TerrainRenderer::rebuild(const WorldGrid& world)
         for (int x = 0; x < W; ++x)
         {
             m_pixels[y * W + x] = cellColorAt(world, x, y);
-            m_darkPixels[y * W + x] = darknessColor(world, x, y, surface[x]);
+            m_darkPixels[y * W + x] = darknessColor(world, x, y, surface[x], m_lights);
         }
 
     UpdateTexture(m_texture, m_pixels.data());
@@ -183,7 +196,7 @@ void TerrainRenderer::rebuildRegion(const WorldGrid& world, int x0, int y0, int 
         for (int x = x0; x <= x1; ++x)
         {
             Color col = cellColorAt(world, x, y);
-            Color dark = darknessColor(world, x, y, surface[x - x0]);
+            Color dark = darknessColor(world, x, y, surface[x - x0], m_lights);
 
             m_pixels[y * W + x] = col;
             m_darkPixels[y * W + x] = dark;
