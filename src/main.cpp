@@ -81,6 +81,7 @@ int main()
     int   lastRoom = -1;
     float stillTime = 0.0f;
     bool  pathPending = false;
+    std::vector<int> dugCells;   // cellules creusées pendant la frame
 
     while (!WindowShouldClose())
     {
@@ -125,7 +126,26 @@ int main()
         // --- Déplacement caméra : vitesse constante à l'écran, quel que soit le zoom ---
         float dt = GetFrameTime();
         updateQueen(queen, dt);
-        for (Worker& w : workers) updateWorker(w, world, dt);
+
+        // --- Ouvrières : déplacement et creusement ---
+        dugCells.clear();
+        for (Worker& w : workers) updateWorker(w, world, dt, dugCells);
+
+        // Le terrain a changé : mettre à jour la zone concernée (+ portée de la lumière)
+        if (!dugCells.empty())
+        {
+            int minX = INT_MAX, minY = INT_MAX, maxX = INT_MIN, maxY = INT_MIN;
+            for (int idx : dugCells)
+            {
+                int cx = idx % world.width();
+                int cy = idx / world.width();
+                minX = std::min(minX, cx);  maxX = std::max(maxX, cx);
+                minY = std::min(minY, cy);  maxY = std::max(maxY, cy);
+            }
+            const int M = 42;   // portée de la lumière + marge
+            terrain.rebuildRegion(world, minX - M, minY - M, maxX + M, maxY + M);
+        }
+
         float speed = (CAM_SPEED / zoom) * (IsKeyDown(KEY_LEFT_SHIFT) ? 3.0f : 1.0f);
 
         if (IsKeyDown(KEY_LEFT) || IsKeyDown(KEY_A)) camX -= speed * dt;

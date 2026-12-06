@@ -191,6 +191,8 @@ void TerrainRenderer::rebuild(const WorldGrid& world)
 
 void TerrainRenderer::rebuildRegion(const WorldGrid& world, int x0, int y0, int x1, int y1)
 {
+    computeGlow(world);   // un creux peut changer la propagation de la lumière
+
     // Rester dans les limites de la carte
     x0 = std::max(x0, 0);
     y0 = std::max(y0, 0);
@@ -250,8 +252,16 @@ void TerrainRenderer::unload()
 // facile dans l'air, difficile dans la terre
 void TerrainRenderer::computeGlow(const WorldGrid& world)
 {
-    std::fill(m_glow.begin(), m_glow.end(), 0);
     const int W = world.width();
+
+    // Effacer la lumière seulement autour de chaque source (pas toute la carte)
+    for (const LightSource& l : m_lights)
+    {
+        const int R = (int)l.radius;
+        for (int y = l.y - R; y <= l.y + R; ++y)
+            for (int x = l.x - R; x <= l.x + R; ++x)
+                if (world.inBounds(x, y)) m_glow[y * W + x] = 0;
+    }
 
     for (const LightSource& l : m_lights)
     {

@@ -337,28 +337,56 @@ inline float floorSlopeAngle(const WorldGrid& world, int x, int y)
 
 // ======================= Mise à jour =======================
 
-inline void updateWorker(Worker& w, const WorldGrid& world, float dt)
+inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>& dugCells)
 {
-    // --- Travail : vérifier la cible actuelle, ou en chercher une ---
+    // Chercher un front de taille depuis la position actuelle
+    auto acquireJob = [&]() -> bool
+        {
+            if (!findDigJob(world, w.x, w.y, w.targetX, w.targetY, w.path)) return false;
+            w.hasTarget = true;
+            w.pathPos = 0;
+            w.canClimb = true;     // pendant la tâche, elle peut grimper
+            w.digTimer = 0.0f;
+            return true;
+        };
+
+    // --- La cible a disparu (creusée par une autre, ou plan annulé) ---
     if (w.hasTarget && !isDigFront(world, w.targetX, w.targetY))
     {
-        w.hasTarget = false;        // déjà creusée ou annulée
+        w.hasTarget = false;
         w.path.clear();
-        w.canClimb = false;
+        if (!acquireJob()) w.canClimb = false;   // plus de travail : promenade
     }
 
+    // --- Sans travail : chercher de temps en temps ---
     if (!w.hasTarget)
     {
         w.searchTimer -= dt;
         if (w.searchTimer <= 0.0f)
         {
-            w.searchTimer = 0.5f;   // pas plus de 2 recherches par seconde
-            if (findDigJob(world, w.x, w.y, w.targetX, w.targetY, w.path))
-            {
-                w.hasTarget = true;
-                w.pathPos = 0;
-                w.canClimb = true; // pendant la tâche, elle peut grimper
-            }
+            w.searchTimer = 0.5f;
+            acquireJob();
+        }
+    }
+
+    // --- Creuser, une fois arrivée au bout du chemin ---
+    if (w.hasTarget && w.pathPos >= w.path.size())
+    {
+        Cell& cell = world.at(w.targetX, w.targetY);
+        float needed = digCostOf(cell.type) * 0.012f;   // terre meuble : 0,12 s
+        w.digTimer += dt;
+
+        if (w.digTimer >= needed)
+        {
+            cell.wall = cell.type;            // la paroi de fond garde la matière
+            cell.type = CellType::TunnelAir;
+            cell.digOrder = 0;
+            dugCells.push_back(w.targetY * world.width() + w.targetX);
+
+            w.hasTarget = false;
+            w.path.clear();
+            w.digTimer = 0.0f;
+            if (!acquireJob()) w.canClimb = false;   // enchaîner tout de suite
         }
     }
 
@@ -381,7 +409,6 @@ inline void updateWorker(Worker& w, const WorldGrid& world, float dt)
         if (w.hasTarget)
         {
             if (w.pathPos < w.path.size()) followPathStep(w, world);
-            // sinon : arrivée au front de taille, elle attend (creusement : étape suivante)
         }
         else
         {
@@ -392,8 +419,8 @@ inline void updateWorker(Worker& w, const WorldGrid& world, float dt)
 
     // --- Angle affiché ---
     float target = (!w.canClimb && w.o.gy == 1)
-        ? floorSlopeAngle(world, w.x, w.y)          // promenade : pente du sol
-        : surfaceAngle(world, w.x, w.y, w.angle);   // tâche : suit les parois
+        ? floorSlopeAngle(world, w.x, w.y)
+        : surfaceAngle(world, w.x, w.y, w.angle);
     float diff = target - w.angle;
     while (diff > 180.0f) diff -= 360.0f;
     while (diff < -180.0f) diff += 360.0f;
