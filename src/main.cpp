@@ -1,27 +1,23 @@
 #include "raylib.h"
 #include <algorithm>
+#include <climits>
+#include <vector>
 #include "world/WorldGrid.h"
 #include "world/WorldGenerator.h"
 #include "world/RoomTemplates.h"
-#include "render/TerrainRenderer.h"
 #include "world/RoomPlacement.h"
-#include <vector>
 #include "world/Pathfinding.h"
-#include <climits>
+#include "render/TerrainRenderer.h"
 
-constexpr int VIRTUAL_W = 480;
-constexpr int VIRTUAL_H = 270;
+constexpr int MIN_ZOOM = 4;   // 1 pixel écran par cellule (vue stratégique)
+constexpr int MAX_ZOOM = 20;   // 6x6 pixels écran par cellule (très proche)
 
 int main()
 {
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_VSYNC_HINT);
-    InitWindow(VIRTUAL_W * 3, VIRTUAL_H * 3, "Vitsika");
-    SetWindowMinSize(VIRTUAL_W, VIRTUAL_H);
+    InitWindow(1280, 720, "Vitsika");
+    SetWindowMinSize(480, 270);
     ToggleBorderlessWindowed(); // démarrage en plein écran (F11 pour revenir en fenêtre)
-    //SetTargetFPS(60);
-
-    RenderTexture2D canvas = LoadRenderTexture(VIRTUAL_W, VIRTUAL_H);
-    SetTextureFilter(canvas.texture, TEXTURE_FILTER_POINT);
 
     // --- Monde ---
     WorldGrid world(2400, 360);
@@ -30,49 +26,83 @@ int main()
     TerrainRenderer terrain;
     terrain.init(world);
 
-    // Caméra : coin haut-gauche de la vue, en cellules
-    float camX = 0.0f;
+    // --- Caméra & zoom ---
+    float camX = 0.0f;          // coin haut-gauche de la vue, en cellules
     float camY = 0.0f;
-    const float CAM_SPEED = 200.0f; // cellules par seconde
+    int   zoom = 4;             // taille d'une cellule à l'écran, en pixels
+    const float CAM_SPEED = 800.0f; // pixels ÉCRAN par seconde
 
-    int selectedRoom = -1; // -1 = aucune salle sélectionnée
+    // Canvas recréé quand le zoom change (sa taille en dépend)
+    RenderTexture2D canvas = LoadRenderTexture(GetScreenWidth() / zoom, GetScreenHeight() / zoom);
+    SetTextureFilter(canvas.texture, TEXTURE_FILTER_POINT);
 
-    std::vector<PlacedRoom> rooms; // salles posées par le joueur
+    // --- Salles ---
+    int selectedRoom = -1;            // -1 = aucune salle sélectionnée
+    std::vector<PlacedRoom> rooms;    // salles posées par le joueur
 
     // Aperçu du couloir (recalculé seulement quand le fantôme bouge)
     std::vector<int> previewPath;
     int lastOriginX = INT_MIN;
     int lastOriginY = INT_MIN;
     int lastRoom = -1;
+    float stillTime = 0.0f;   // temps depuis le dernier déplacement du fantôme
+    bool  pathPending = false;  // un calcul de couloir est en attente
 
     while (!WindowShouldClose())
     {
         if (IsKeyPressed(KEY_F11)) ToggleBorderlessWindowed();
 
-        // --- Mise à l'échelle entière (calculée en premier : la souris en a besoin) ---
-        int scale = std::max(1, std::min(GetScreenWidth() / VIRTUAL_W,
-            GetScreenHeight() / VIRTUAL_H));
-        int drawW = VIRTUAL_W * scale;
-        int drawH = VIRTUAL_H * scale;
-        int offX = (GetScreenWidth() - drawW) / 2;   // bandes noires centrées
+        Vector2 mouse = GetMousePosition();
+
+        // --- Zoom à la molette, centré sur la souris ---
+        float wheel = GetMouseWheelMove();
+        if (wheel != 0.0f)
+        {
+            int newZoom = std::clamp(zoom + (wheel > 0 ? 1 : -1), MIN_ZOOM, MAX_ZOOM);
+            if (newZoom != zoom)
+            {
+                // Cellule sous la souris avant le zoom...
+                float worldMouseX = camX + mouse.x / zoom;
+                float worldMouseY = camY + mouse.y / zoom;
+                zoom = newZoom;
+                // ...qui doit rester sous la souris après le zoom
+                camX = worldMouseX - mouse.x / zoom;
+                camY = worldMouseY - mouse.y / zoom;
+            }
+        }
+
+        // --- Taille de la vue (en cellules) selon le zoom ---
+        int viewW = std::min(GetScreenWidth() / zoom, world.width());
+        int viewH = std::min(GetScreenHeight() / zoom, world.height());
+
+        // Recréer le canvas si sa taille a changé (zoom ou fenêtre)
+        if (canvas.texture.width != viewW || canvas.texture.height != viewH)
+        {
+            UnloadRenderTexture(canvas);
+            canvas = LoadRenderTexture(viewW, viewH);
+            SetTextureFilter(canvas.texture, TEXTURE_FILTER_POINT);
+        }
+
+        int drawW = viewW * zoom;
+        int drawH = viewH * zoom;
+        int offX = (GetScreenWidth() - drawW) / 2;   // bandes noires centrées (si besoin)
         int offY = (GetScreenHeight() - drawH) / 2;
 
-        // --- Déplacement caméra (flèches ou ZQSD/WASD) ---
+        // --- Déplacement caméra : vitesse constante à l'écran, quel que soit le zoom ---
         float dt = GetFrameTime();
-        float speed = CAM_SPEED * (IsKeyDown(KEY_LEFT_SHIFT) ? 3.0f : 1.0f);
+        float speed = (CAM_SPEED / zoom) * (IsKeyDown(KEY_LEFT_SHIFT) ? 3.0f : 1.0f);
 
         if (IsKeyDown(KEY_LEFT) || IsKeyDown(KEY_A)) camX -= speed * dt;
         if (IsKeyDown(KEY_RIGHT) || IsKeyDown(KEY_D)) camX += speed * dt;
         if (IsKeyDown(KEY_UP) || IsKeyDown(KEY_W)) camY -= speed * dt;
         if (IsKeyDown(KEY_DOWN) || IsKeyDown(KEY_S)) camY += speed * dt;
 
-        camX = std::clamp(camX, 0.0f, (float)(world.width() - VIRTUAL_W));
-        camY = std::clamp(camY, 0.0f, (float)(world.height() - VIRTUAL_H));
+        camX = std::clamp(camX, 0.0f, (float)(world.width() - viewW));
+        camY = std::clamp(camY, 0.0f, (float)(world.height() - viewH));
 
         // --- Souris : écran -> canvas -> cellule de la carte ---
-        Vector2 mouse = GetMousePosition();
-        int canvasX = ((int)mouse.x - offX) / scale;
-        int canvasY = ((int)mouse.y - offY) / scale;
+        int canvasX = ((int)mouse.x - offX) / zoom;
+        int canvasY = ((int)mouse.y - offY) / zoom;
         int cellX = canvasX + (int)camX;
         int cellY = canvasY + (int)camY;
 
@@ -86,7 +116,8 @@ int main()
         // --- Position et validité du fantôme (en coordonnées de la carte) ---
         int  originCellX = 0;
         int  originCellY = 0;
-        bool placementOk = false; bool limitReached = false;
+        bool placementOk = false;
+        bool limitReached = false;
         if (selectedRoom >= 0)
         {
             const RoomTemplate& room = roomTemplates()[selectedRoom];
@@ -99,7 +130,7 @@ int main()
             if (limitReached) placementOk = false;
         }
 
-        // --- Aperçu du couloir ---
+        // --- Aperçu du couloir (calculé seulement quand le fantôme s'arrête) ---
         if (selectedRoom >= 0)
         {
             bool moved = (originCellX != lastOriginX || originCellY != lastOriginY
@@ -107,27 +138,41 @@ int main()
             if (moved)
             {
                 previewPath.clear();
+                pathPending = true;
+                stillTime = 0.0f;
+                lastOriginX = originCellX;
+                lastOriginY = originCellY;
+                lastRoom = selectedRoom;
+            }
+            else
+            {
+                stillTime += dt;
+            }
+
+            // Le fantôme est immobile depuis 0,1 s : on lance Dijkstra une seule fois
+            if (pathPending && stillTime >= 0.1f)
+            {
                 if (placementOk)
                 {
                     int ex = 0, ey = 0;
                     roomTemplates()[selectedRoom].findEntrance(ex, ey);
                     previewPath = findCorridor(world, originCellX + ex, originCellY + ey);
                 }
-                lastOriginX = originCellX;
-                lastOriginY = originCellY;
-                lastRoom = selectedRoom;
+                pathPending = false;
             }
-            // Aucun chemin possible = placement invalide
-            if (previewPath.empty()) placementOk = false;
+
+            // Calcul terminé mais aucun chemin trouvé = placement invalide
+            if (!pathPending && previewPath.empty()) placementOk = false;
         }
         else
         {
             previewPath.clear();
+            pathPending = false;
             lastRoom = -1;
         }
 
         // --- Pose de la salle + couloir au clic gauche ---
-        if (selectedRoom >= 0 && placementOk && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
+        if (selectedRoom >= 0 && placementOk && !pathPending && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
         {
             const RoomTemplate& room = roomTemplates()[selectedRoom];
             placeRoom(world, room, originCellX, originCellY);
@@ -138,10 +183,10 @@ int main()
             lastRoom = -1;   // le terrain a changé : forcer un nouveau calcul de l'aperçu
         }
 
-        // --- Dessin dans le canvas 480x270 ---
+        // --- Dessin dans le canvas (taille = vue) ---
         BeginTextureMode(canvas);
         ClearBackground(BLACK);
-        terrain.draw((int)camX, (int)camY, VIRTUAL_W, VIRTUAL_H);
+        terrain.draw((int)camX, (int)camY, viewW, viewH);
 
         // Aperçu du couloir (1 cellule de large, en jaune)
         for (int idx : previewPath)
@@ -158,8 +203,10 @@ int main()
             int originX = originCellX - (int)camX;   // carte -> canvas
             int originY = originCellY - (int)camY;
 
-            Color body = placementOk ? Color{ 120, 255, 120, 120 }
-            : Color{ 255,  80,  80, 140 };
+            // Rouge = invalide, blanc = calcul du couloir en attente, vert = valide
+            Color body = !placementOk ? Color{ 255,  80,  80, 140 }
+                : pathPending ? Color{ 255, 255, 255, 110 }
+            : Color{ 120, 255, 120, 120 };
 
             for (int ry = 0; ry < room.height(); ++ry)
                 for (int rx = 0; rx < room.width(); ++rx)
@@ -169,22 +216,22 @@ int main()
                     if (ch == 'E') DrawPixel(originX + rx, originY + ry, Color{ 255, 220, 0, 220 });
                 }
         }
-
-        // Infos de debug
-        const char* roomName = (selectedRoom >= 0) ? roomTemplates()[selectedRoom].name : "aucune";
-        DrawText(TextFormat("Cellule : %d, %d   Salle : %s   Posees : %d",
-            cellX, cellY, roomName, (int)rooms.size()), 4, 4, 10, WHITE);
-        if (limitReached)
-            DrawText("Limite atteinte pour cette salle", 4, 16, 10, Color{ 255, 120, 120, 255 });
         EndTextureMode();
 
-        // --- Affichage du canvas agrandi dans la fenêtre ---
+        // --- Affichage du canvas agrandi + texte (à la résolution de l'écran) ---
         BeginDrawing();
         ClearBackground(BLACK);
         // Hauteur négative : les RenderTexture sont stockées à l'envers
-        Rectangle src{ 0, 0, (float)VIRTUAL_W, -(float)VIRTUAL_H };
+        Rectangle src{ 0, 0, (float)viewW, -(float)viewH };
         Rectangle dst{ (float)offX, (float)offY, (float)drawW, (float)drawH };
         DrawTexturePro(canvas.texture, src, dst, Vector2{ 0, 0 }, 0.0f, WHITE);
+
+        // Infos de debug : dessinées sur l'écran, donc lisibles à tous les zooms
+        const char* roomName = (selectedRoom >= 0) ? roomTemplates()[selectedRoom].name : "aucune";
+        DrawText(TextFormat("Cellule : %d, %d   Zoom : x%d   Salle : %s   Posees : %d",
+            cellX, cellY, zoom, roomName, (int)rooms.size()), 10, 10, 20, WHITE);
+        if (limitReached)
+            DrawText("Limite atteinte pour cette salle", 10, 34, 20, Color{ 255, 120, 120, 255 });
 
         DrawFPS(GetScreenWidth() - 90, 8);
         EndDrawing();
