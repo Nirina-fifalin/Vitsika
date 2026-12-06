@@ -8,6 +8,7 @@
 #include "world/RoomPlacement.h"
 #include "world/Pathfinding.h"
 #include "render/TerrainRenderer.h"
+#include "entities/Queen.h"
 
 constexpr int MIN_ZOOM = 8;   // 1 pixel écran par cellule (vue stratégique)
 constexpr int MAX_ZOOM = 20;   // 6x6 pixels écran par cellule (très proche)
@@ -36,9 +37,15 @@ int main()
     carveRoom(world, founding, foundX, foundY);
 
     // Champignon luminescent posé sur le sol de la loge, un peu à droite du centre
-    int mushX = startX + 8;
+    int mushX = startX + 14;
     int mushY = foundY + founding.height() - 1;
     std::vector<LightSource> lights = { { mushX, mushY - 3, 40.0f } };
+
+    // --- La Reine, posée sur le sol de la loge, tournée vers le champignon ---
+    Queen queen;
+    queen.x = (float)(startX - 4);
+    queen.y = (float)mushY;          // même rangée de sol que le champignon
+    queen.facingRight = true;
 
     TerrainRenderer terrain;
     terrain.setLights(lights);
@@ -220,6 +227,7 @@ int main()
         BeginTextureMode(canvas);
         ClearBackground(BLACK);
         terrain.draw((int)camX, (int)camY, viewW, viewH);          // 1. le terrain
+        drawQueen(queen, (int)camX, (int)camY);
         terrain.drawDarkness((int)camX, (int)camY, viewW, viewH);  // 2. l'obscurité par-dessus
 
         // Champignon luminescent (dessiné après l'obscurité pour briller dans le noir)

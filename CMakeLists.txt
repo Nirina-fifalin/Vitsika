@@ -15,6 +15,6 @@ FetchContent_MakeAvailable(raylib)
 add_executable(vitsika
     src/main.cpp
     src/render/TerrainRenderer.cpp
- "src/world/RoomTemplates.h" "src/world/RoomPlacement.h" "src/world/Pathfinding.h")
+ "src/world/RoomTemplates.h" "src/world/RoomPlacement.h" "src/world/Pathfinding.h" "src/entities/Queen.h")
 target_include_directories(vitsika PRIVATE src)
 target_link_libraries(vitsika PRIVATE raylib)

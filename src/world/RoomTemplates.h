@@ -72,7 +72,7 @@ inline const std::vector<RoomTemplate>& roomTemplates()
         { RoomType::Granary,      "Grenier",        -1,  makeEllipseShape(48, 20, false) },
         { RoomType::Brood,        "Couvain",        -1,  makeEllipseShape(36, 18, false) },
         { RoomType::Cistern,      "Citerne",        -1,  makeEllipseShape(30, 24, true)  },
-        { RoomType::FoundingChamber, "Loge de fondation", 0, makeEllipseShape(40, 16, false) },
+        { RoomType::FoundingChamber, "Loge de fondation", 0, makeEllipseShape(48, 18, false) },
     };
     return templates;
 }
