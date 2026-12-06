@@ -6,6 +6,7 @@
 #include "render/TerrainRenderer.h"
 #include "world/RoomPlacement.h"
 #include <vector>
+#include "world/Pathfinding.h"
 
 constexpr int VIRTUAL_W = 480;
 constexpr int VIRTUAL_H = 270;
@@ -86,13 +87,24 @@ int main()
             placementOk = canPlaceRoom(world, room, originCellX, originCellY);
         }
 
-        // --- Pose de la salle au clic gauche ---
+        // --- Pose de la salle + couloir au clic gauche ---
         if (selectedRoom >= 0 && placementOk && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
         {
             const RoomTemplate& room = roomTemplates()[selectedRoom];
-            placeRoom(world, room, originCellX, originCellY);
-            rooms.push_back({ room.type, originCellX, originCellY });
-            terrain.rebuild(world);   // le terrain a changé : on recalcule la texture
+
+            int ex = 0, ey = 0;
+            room.findEntrance(ex, ey);
+
+            // Chemin depuis l'entrée de la salle vers le réseau existant
+            std::vector<int> corridor = findCorridor(world, originCellX + ex, originCellY + ey);
+
+            if (!corridor.empty())
+            {
+                placeRoom(world, room, originCellX, originCellY);
+                markCorridor(world, corridor);
+                rooms.push_back({ room.type, originCellX, originCellY });
+                terrain.rebuild(world);
+            }
         }
 
         // --- Dessin dans le canvas 480x270 ---

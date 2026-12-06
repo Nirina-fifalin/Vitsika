@@ -21,6 +21,14 @@ struct RoomTemplate
 
     int width()  const { return (int)shape[0].size(); }
     int height() const { return (int)shape.size(); }
+    // Trouve la position de l'entrée 'E' dans le gabarit
+    bool findEntrance(int& ex, int& ey) const
+    {
+        for (int y = 0; y < height(); ++y)
+            for (int x = 0; x < width(); ++x)
+                if (shape[y][x] == 'E') { ex = x; ey = y; return true; }
+        return false;
+    }
 };
 
 // Liste de tous les gabarits (créée une seule fois)
