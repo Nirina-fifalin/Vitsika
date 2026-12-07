@@ -61,6 +61,7 @@ int main()
     std::vector<LightSource> lights = { { mushX, mushY - 3, 40.0f } };
 
     // --- La Reine, posée sur le sol de la loge, tournée vers le champignon ---
+    bool layPanelOpen = false;        // fenêtre « Que doit pondre la Reine ? »
     QueenMove queenMove;             // déménagement vers la Chambre royale
     Colony colony;                   // réserves partagées (nourriture...)
     Queen queen;
@@ -281,6 +282,51 @@ int main()
             }
         }
 
+        // --- Limite de population : places de départ + Couvains terminés ---
+        colony.popCap = BASE_POPULATION;
+        for (const PlacedRoom& r : rooms)
+            if (r.type == RoomType::Brood && r.built) colony.popCap += POP_PER_BROOD;
+        const int population = (int)workers.size();
+
+        // --- Fenêtre de ponte : le joueur choisit quoi pondre (touche P ou bouton) ---
+        Rectangle layOpenButton{ 10.0f, 230.0f, 160.0f, 30.0f };
+        Rectangle layPanel{ 10.0f, 300.0f, 520.0f, 60.0f + CASTE_COUNT * 40.0f };
+        auto casteRow = [&](int i) { return Rectangle{ layPanel.x + 10, layPanel.y + 40 + i * 40.0f, layPanel.width - 20, 34.0f }; };
+        auto queueSlot = [](int i) { return Rectangle{ 180.0f + i * 34.0f, 230.0f, 30.0f, 30.0f }; };
+        const bool queueRoom = (int)colony.layQueue.size() < MAX_LAY_QUEUE
+                            && population + (int)colony.layQueue.size() < colony.popCap;
+        if (IsKeyPressed(KEY_P)) layPanelOpen = !layPanelOpen;
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
+        {
+            if (CheckCollisionPointRec(mouse, layOpenButton)) { layPanelOpen = !layPanelOpen; uiClicked = true; }
+            for (int i = 0; i < (int)colony.layQueue.size(); ++i)          // clic sur un œuf : l'annuler
+                if (CheckCollisionPointRec(mouse, queueSlot(i)))
+                {
+                    colony.layQueue.erase(colony.layQueue.begin() + i);
+                    uiClicked = true;
+                    break;
+                }
+            if (layPanelOpen && CheckCollisionPointRec(mouse, layPanel))
+            {
+                uiClicked = true;
+                for (int i = 0; i < CASTE_COUNT; ++i)
+                    if (CheckCollisionPointRec(mouse, casteRow(i)) && queueRoom)
+                        colony.layQueue.push_back((Caste)i);
+            }
+        }
+
+        // Pourquoi la Reine pond (ou pas) : affiché sous le bouton
+        std::string layState;   // copie : TextFormat réutilise ses tampons
+        bool canLay = false;
+        if (colony.layQueue.empty())                          layState = "Aucun oeuf demande";
+        else if (queen.health <= 0.0f)                        layState = "La Reine est morte";
+        else if (queen.lying)                                 layState = "Pause : la Reine est epuisee";
+        else if (population >= colony.popCap)                 layState = "Pause : population maximale (construisez un Couvain)";
+        else if (colony.food < LAY_RESERVE + casteInfo(colony.layQueue.front()).cost)
+                                                              layState = TextFormat("Pause : il faut %d de nourriture",
+                                                                  (int)(LAY_RESERVE + casteInfo(colony.layQueue.front()).cost));
+        else { canLay = true; layState = TextFormat("Prochain oeuf : %s", casteInfo(colony.layQueue.front()).name); }
+
         // --- La Reine en route ---
         if (updateQueenMove(queenMove, queen, world, dt))
         {
@@ -468,6 +514,54 @@ int main()
         }
         if (queenMove.active)
             DrawText("La Reine demenage...", 10, 160, 20, Color{ 240, 220, 150, 255 });
+
+        {   // Population et ponte
+            DrawText(TextFormat("Population : %d / %d", population, colony.popCap), 10, 202, 20,
+                     population >= colony.popCap ? Color{ 255, 150, 120, 255 } : WHITE);
+            bool hoverOpen = CheckCollisionPointRec(mouse, layOpenButton);
+            DrawRectangleRec(layOpenButton, layPanelOpen ? Color{ 60, 110, 60, 230 }
+                                          : hoverOpen    ? Color{ 80, 80, 80, 230 } : Color{ 45, 45, 45, 200 });
+            DrawRectangleLinesEx(layOpenButton, 2, Color{ 200, 200, 200, 200 });
+            DrawText("Pondre (P)", 22, 235, 20, WHITE);
+
+            // File d'attente : une case par œuf commandé (clic pour annuler)
+            for (int i = 0; i < MAX_LAY_QUEUE; ++i)
+            {
+                Rectangle q = queueSlot(i);
+                bool filled = i < (int)colony.layQueue.size();
+                bool hov    = filled && CheckCollisionPointRec(mouse, q);
+                DrawRectangleRec(q, hov ? Color{ 120, 50, 50, 230 } : Color{ 35, 35, 35, 200 });
+                DrawRectangleLinesEx(q, 1, Color{ 120, 120, 120, 200 });
+                if (filled)
+                {
+                    const char* letter = TextFormat("%c", casteInfo(colony.layQueue[i]).name[0]);
+                    DrawText(letter, (int)q.x + 10, (int)q.y + 5, 20, Color{ 245, 235, 210, 255 });
+                }
+            }
+
+            if (layPanelOpen)
+            {
+                DrawRectangleRec(layPanel, Color{ 20, 20, 25, 235 });
+                DrawRectangleLinesEx(layPanel, 2, Color{ 200, 200, 200, 200 });
+                DrawText("Que doit pondre la Reine ?", (int)layPanel.x + 12, (int)layPanel.y + 10, 20, WHITE);
+                for (int i = 0; i < CASTE_COUNT; ++i)
+                {
+                    const CasteInfo& c = casteInfo((Caste)i);
+                    Rectangle r = casteRow(i);
+                    bool hov = queueRoom && CheckCollisionPointRec(mouse, r);
+                    DrawRectangleRec(r, hov ? Color{ 60, 110, 60, 230 } : Color{ 40, 40, 45, 220 });
+                    Color txt = queueRoom ? WHITE : Color{ 130, 130, 130, 255 };
+                    DrawText(c.name, (int)r.x + 10, (int)r.y + 7, 20, txt);
+                    DrawText(c.role, (int)r.x + 150, (int)r.y + 9, 16, Color{ 180, 180, 180, 255 });
+                    DrawText(TextFormat("%d", (int)c.cost), (int)(r.x + r.width - 40), (int)r.y + 7, 20,
+                             Color{ 240, 200, 120, 255 });
+                }
+                const char* hint = queueRoom ? "Clic : ajouter a la file   |   clic sur un oeuf de la file : annuler"
+                                             : "File pleine ou population maximale";
+                DrawText(hint, (int)layPanel.x + 12, (int)(layPanel.y + layPanel.height - 22), 16, Color{ 170, 170, 170, 255 });
+            }
+            DrawText(layState.c_str(), 10, 268, 20, canLay ? Color{ 150, 230, 150, 255 } : Color{ 235, 190, 70, 255 });
+        }
 
         DrawFPS(GetScreenWidth() - 90, 8);
         EndDrawing();
