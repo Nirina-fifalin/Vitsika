@@ -387,7 +387,9 @@ int main()
             DrawText(TextFormat("%d / %d", (int)queen.health, (int)queen.maxHealth), x0 + 280, y0 + 28, 20, WHITE);
 
             const char* state = queen.health <= 0.0f ? "La Reine est morte"
-                              : queen.lying          ? (colony.food > 0.0f ? "Elle reprend des forces..." : "Epuisee : trouvez de la nourriture !")
+                              : queen.eating         ? "Elle mange..."
+                              : queen.lying          ? "Epuisee : trouvez de la nourriture !"
+                              : queen.health < queen.maxHealth * QUEEN_HUNGER_RATIO ? "Elle a faim"
                               :                        "En forme";
             DrawText(state, x0, y0 + 54, 20, queen.health <= 0.0f ? RED : Color{ 220, 220, 220, 255 });
         }

@@ -17,13 +17,14 @@ struct Queen
     // Santé : la Reine arrive épuisée après sa fondation
     float health    = 200.0f;
     float maxHealth = 500.0f;     // PV du GDD
+    bool  eating    = false;      // en train de manger (jusqu'à 100 %)
 };
 
 // Réglages de la faim de la Reine
-constexpr float QUEEN_EAT_RATE     = 0.25f;  // portions mangées par seconde pour reprendre des forces
-constexpr float QUEEN_UPKEEP       = 0.05f;  // entretien quand elle est en pleine forme
-constexpr float QUEEN_HEAL_RATE    = 2.0f;   // PV regagnés par seconde quand elle mange
-constexpr float QUEEN_STARVE_RATE  = 0.25f;  // PV perdus par seconde sans nourriture
+constexpr float QUEEN_EAT_RATE     = 0.25f;  // portions mangées par seconde pendant un repas
+constexpr float QUEEN_HEAL_RATE    = 2.0f;   // PV regagnés par seconde pendant un repas
+constexpr float QUEEN_METABOLISM   = 0.4f;   // PV perdus par seconde le reste du temps
+constexpr float QUEEN_HUNGER_RATIO = 0.75f;  // elle commence un repas sous 75 % de ses PV
 constexpr float QUEEN_STAND_RATIO  = 0.7f;   // elle se relève au-dessus de 70 % de ses PV
 
 // Sprite debout, tournée vers la droite (24 x 13)
@@ -82,22 +83,30 @@ inline Color spriteColor(char ch)
 
 // Avance les animations de la Reine
 // Animations + faim. colonyFood = réserves de la colonie (la Reine y puise)
+// Animations + faim. colonyFood = réserves de la colonie (la Reine y puise)
+// Elle ne mange pas en continu : sous 75 % de ses PV, elle prend un repas
+// jusqu'à 100 %, puis s'arrête et perd lentement des forces (métabolisme).
 inline void updateQueen(Queen& q, float& colonyFood, float dt)
 {
     q.time += dt;
     if (q.health <= 0.0f) return;                       // morte
 
-    if (colonyFood > 0.0f)
+    // Début d'un repas : elle a faim, et il y a des réserves
+    if (!q.eating && q.health < q.maxHealth * QUEEN_HUNGER_RATIO && colonyFood > 0.0f)
+        q.eating = true;
+
+    // Fin du repas : rassasiée, ou plus rien à manger
+    if (q.eating && (q.health >= q.maxHealth || colonyFood <= 0.0f))
+        q.eating = false;
+
+    if (q.eating)
     {
-        // Blessée : elle mange beaucoup et reprend des forces ; en forme : simple entretien
-        bool hurt  = q.health < q.maxHealth;
-        colonyFood = std::max(0.0f, colonyFood - (hurt ? QUEEN_EAT_RATE : QUEEN_UPKEEP) * dt);
-        if (hurt) q.health = std::min(q.maxHealth, q.health + QUEEN_HEAL_RATE * dt);
+        colonyFood = std::max(0.0f, colonyFood - QUEEN_EAT_RATE * dt);
+        q.health   = std::min(q.maxHealth, q.health + QUEEN_HEAL_RATE * dt);
     }
     else
     {
-        // Plus rien à manger : elle s'affaiblit
-        q.health = std::max(0.0f, q.health - QUEEN_STARVE_RATE * dt);
+        q.health = std::max(0.0f, q.health - QUEEN_METABOLISM * dt);
     }
 
     // Épuisée : couchée ; en forme : debout
