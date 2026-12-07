@@ -11,6 +11,8 @@
 #include <vector>
 #include "world/WorldGrid.h"
 #include "world/DigPlan.h"
+#include "world/Food.h"
+#include "entities/Colony.h"
 #include "entities/Queen.h"   // pour spriteColor (même code couleur)
 
 // Orientation logique : f = direction d'avance, g = côté de la surface (les pattes)
@@ -21,6 +23,17 @@ struct Orient
 };
 
 // Une ouvrière
+// Étapes de la récolte
+enum class ForageState : uint8_t
+{
+    None,          // pas de récolte en cours
+    GoingOut,      // monte vers la surface
+    Exploring,     // se promène à la surface pour trouver de la nourriture
+    GoingToFood,   // va vers une source connue
+    Taking,        // détache une portion
+    Returning      // rapporte la portion au nid
+};
+
 struct Worker
 {
     int    x = 0, y = 0;          // cellule des pieds
@@ -46,6 +59,13 @@ struct Worker
 
     // Chantier
     int    site = 0;                  // chantier auquel elle est affectée (0 = aucun)
+
+    // Récolte
+    ForageState forage = ForageState::None;
+    int    foodIndex   = -1;          // source visée
+    bool   carrying    = false;       // porte une portion ?
+    FoodType carriedType = FoodType::Seed;
+    float  forageTimer = 0.0f;        // durée de l'exploration ou de la prise
 };
 
 constexpr float WORKER_SPEED = 12.0f;   // pas par seconde
@@ -55,6 +75,10 @@ constexpr int   CLAIM_DIST = 3;       // deux ouvrières ne visent pas des cellu
 constexpr int   BITE_RADIUS = 1;      // une bouchée = la cible + les cellules prévues autour (3x3)
 constexpr float BITE_TIME   = 2.0f;   // une bouchée prend 2 fois le temps d'une cellule
 constexpr float DIG_SPEED   = 1.0f;   // multiplicateur (évolution « Excavation rapide » : 1.35)
+constexpr float FOOD_PER_TRIP   = 4.0f;    // nourriture rapportée par voyage
+constexpr int   DISCOVER_RANGE  = 40;      // une exploratrice repère la nourriture à 40 cellules
+constexpr float EXPLORE_TIMEOUT = 60.0f;   // abandonne l'exploration au bout d'une minute
+constexpr float TAKE_TIME       = 1.0f;    // temps pour détacher une portion
 
 inline Worker makeWorker(int x, int y, int dir, float turnTimer)
 {
@@ -128,7 +152,7 @@ inline bool isStandable(const WorldGrid& world, int x, int y)
 // (sol, murs, et aussi plafond : autorisé uniquement pendant une tâche)
 inline bool isWalkable(const WorldGrid& world, int x, int y)
 {
-    if (!isTunnelCell(world, x, y)) return false;
+    if (!isOpenCell(world, x, y)) return false;   // galerie, grotte, ou air libre à la surface
     return !isOpenCell(world, x, y + 1)
         || !isOpenCell(world, x - 1, y)
         || !isOpenCell(world, x + 1, y)
@@ -333,6 +357,52 @@ inline bool findHomePath(const WorldGrid& world, int sx, int sy,
     return false;
 }
 
+// Parcours en largeur générique sur les cellules praticables :
+// renvoie le chemin vers la première cellule qui satisfait isGoal(x, y)
+template <class Goal>
+inline bool bfsPath(const WorldGrid& world, int sx, int sy, int R, Goal isGoal, std::vector<int>& path)
+{
+    const int S = 2 * R + 1;
+    std::vector<int> parent(S * S, -2);   // -2 = pas encore vue, -1 = départ
+    const int start = R * S + R;
+    parent[start] = -1;
+    std::queue<int> q;
+    q.push(start);
+
+    const int dx[8] = { 1, -1, 0,  0, 1,  1, -1, -1 };
+    const int dy[8] = { 0,  0, 1, -1, 1, -1,  1, -1 };
+
+    while (!q.empty())
+    {
+        int li = q.front();
+        q.pop();
+        int x = sx + (li % S) - R;
+        int y = sy + (li / S) - R;
+
+        if (isGoal(x, y))
+        {
+            path.clear();
+            for (int c = li; parent[c] != -1; c = parent[c])
+                path.push_back((sy + (c / S) - R) * world.width() + (sx + (c % S) - R));
+            std::reverse(path.begin(), path.end());
+            return true;
+        }
+
+        for (int i = 0; i < 8; ++i)
+        {
+            int nlx = (li % S) + dx[i];
+            int nly = (li / S) + dy[i];
+            if (nlx < 0 || nly < 0 || nlx >= S || nly >= S) continue;
+            int nli = nly * S + nlx;
+            if (parent[nli] != -2) continue;
+            if (!isWalkable(world, sx + nlx - R, sy + nly - R)) continue;
+            parent[nli] = li;
+            q.push(nli);
+        }
+    }
+    return false;
+}
+
 inline void followPathStep(Worker& w, const WorldGrid& world)
 {
     int idx = w.path[w.pathPos++];
@@ -437,7 +507,7 @@ inline void assignSites(std::vector<Worker>& workers, const DigPlan& plan)
     // 3. Ouvrières libres : rejoindre le chantier à qui il manque le plus de monde
     for (Worker& w : workers)
     {
-        if (w.site != 0) continue;
+        if (w.site != 0 || w.carrying) continue;   // une porteuse finit sa livraison
         int best = 0, bestScore = INT_MIN;
         for (int s = 1; s < MAX_SITES; ++s)
         {
@@ -451,7 +521,8 @@ inline void assignSites(std::vector<Worker>& workers, const DigPlan& plan)
 }
 
 inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>& dugCells,
-                         const DigPlan& plan, const std::vector<Worker>& all)
+                         const DigPlan& plan, const std::vector<Worker>& all,
+                         std::vector<FoodSource>& foods, Colony& colony)
 {
     // Chercher un front de taille depuis la position actuelle
     auto acquireJob = [&]() -> bool
@@ -463,6 +534,7 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
             found = findDigJob(world, w.x, w.y, w.targetX, w.targetY, w.path, plan, w, all, 0);
         if (!found) return false;
         w.hasTarget = true;
+        w.forage    = ForageState::None;   // le creusement passe avant la récolte
         w.goingHome = false;    // le travail passe avant le retour au nid
         w.pathPos   = 0;
         w.canClimb  = true;     // pendant la tâche, elle peut grimper
@@ -492,22 +564,84 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
         }
     };
 
+    // Poser l'ouvrière à l'endroit sur le sol
+    auto standUp = [&]()
+    {
+        w.o.gx = 0;  w.o.gy = 1;
+        w.o.fy = 0;  if (w.o.fx == 0) w.o.fx = 1;
+    };
+
+    // Aller vers la source de nourriture connue la plus proche
+    auto goToKnownFood = [&]() -> bool
+    {
+        std::vector<int> order;
+        for (int i = 0; i < (int)foods.size(); ++i)
+            if (foods[i].discovered && foods[i].amount > 0) order.push_back(i);
+        std::sort(order.begin(), order.end(), [&](int a, int b) {
+            return std::abs(foods[a].x - w.x) < std::abs(foods[b].x - w.x); });
+        for (size_t k = 0; k < order.size() && k < 3; ++k)
+        {
+            const FoodSource& f = foods[order[k]];
+            auto nearFood = [&](int x, int y) {
+                return std::abs(x - f.x) <= 4 && std::abs(y - f.y) <= 2 && isStandable(world, x, y); };
+            if (bfsPath(world, w.x, w.y, 500, nearFood, w.path))
+            {
+                w.foodIndex = order[k];
+                w.forage    = ForageState::GoingToFood;
+                w.pathPos   = 0;
+                w.canClimb  = true;
+                w.goingHome = false;
+                return true;
+            }
+        }
+        return false;
+    };
+
+    // Sans chantier : partir récolter (source connue, sinon explorer la surface)
+    auto startForaging = [&]() -> bool
+    {
+        if (w.forage != ForageState::None) return true;
+        if (goToKnownFood()) return true;
+        auto atSurface = [&](int x, int y) {
+            return world.at(x, y).type == CellType::Sky && isStandable(world, x, y); };
+        if (bfsPath(world, w.x, w.y, 400, atSurface, w.path))
+        {
+            w.forage    = ForageState::GoingOut;
+            w.pathPos   = 0;
+            w.canClimb  = true;
+            w.goingHome = false;
+            return true;
+        }
+        return false;   // pas encore de sortie vers la surface
+    };
+
     // --- La cible a disparu (creusée par une autre, ou plan annulé) ---
     if (w.hasTarget && !isDigFront(world, w.targetX, w.targetY))
     {
         w.hasTarget = false;
         w.path.clear();
-        if (!acquireJob() && !plan.hasWork()) goHome();
+        if (!acquireJob() && !plan.hasWork() && !startForaging()) goHome();
+    }
+
+    // Porteuse sans trajet (après une chute) : rentrer au nid avec sa portion
+    if (w.carrying && w.forage == ForageState::None)
+    {
+        auto home = [&](int x, int y) {
+            return std::abs(x - w.homeX) <= 4 && std::abs(y - w.homeY) <= 1 && isStandable(world, x, y); };
+        if (bfsPath(world, w.x, w.y, 500, home, w.path))
+        {
+            w.forage = ForageState::Returning;  w.pathPos = 0;  w.canClimb = true;
+        }
     }
 
     // --- Sans travail : chercher de temps en temps ---
-    if (!w.hasTarget)
+    if (!w.hasTarget && !w.carrying && w.forage != ForageState::Taking)
     {
         w.searchTimer -= dt;
         if (w.searchTimer <= 0.0f)
         {
             w.searchTimer = 0.5f;
-            if (!acquireJob() && !plan.hasWork()) goHome();
+            if (!acquireJob() && !plan.hasWork() && !startForaging()) goHome();
         }
     }
 
@@ -537,19 +671,63 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
             w.hasTarget = false;
             w.path.clear();
             w.digTimer  = 0.0f;
-            if (!acquireJob() && !plan.hasWork()) goHome();          // enchaîner, sinon rentrer
+            if (!acquireJob() && !plan.hasWork() && !startForaging()) goHome();          // enchaîner, sinon rentrer
         }
     }
 
-    // --- Promenade : demi-tour aléatoire (seulement au repos) ---
-    if (!w.hasTarget && !w.goingHome)
+    // --- Exploration : repérer la nourriture alentour ---
+    if (w.forage == ForageState::Exploring)
+    {
+        w.forageTimer += dt;
+        for (FoodSource& f : foods)
+            if (!f.discovered && f.amount > 0
+                && std::abs(f.x - w.x) <= DISCOVER_RANGE && std::abs(f.y - w.y) <= DISCOVER_RANGE / 2)
+                f.discovered = true;
+        if (!goToKnownFood() && w.forageTimer > EXPLORE_TIMEOUT)
+        {
+            w.forage = ForageState::None;      // rien trouvé : rentrer
+            goHome();
+        }
+    }
+
+    // --- Détacher une portion, puis la rapporter ---
+    if (w.forage == ForageState::Taking)
+    {
+        w.forageTimer += dt;
+        if (w.forageTimer >= TAKE_TIME)
+        {
+            FoodSource& f = foods[w.foodIndex];
+            w.forage = ForageState::None;
+            if (f.amount > 0)
+            {
+                --f.amount;
+                w.carrying    = true;
+                w.carriedType = f.type;
+                auto home = [&](int x, int y) {
+                    return std::abs(x - w.homeX) <= 4 && std::abs(y - w.homeY) <= 1 && isStandable(world, x, y); };
+                if (bfsPath(world, w.x, w.y, 500, home, w.path))
+                {
+                    w.forage   = ForageState::Returning;
+                    w.pathPos  = 0;
+                    w.canClimb = true;
+                }
+            }
+        }
+    }
+
+    // --- Promenade : demi-tour aléatoire (au repos, ou en exploration) ---
+    if (!w.hasTarget && !w.goingHome
+        && (w.forage == ForageState::None || w.forage == ForageState::Exploring))
     {
         w.turnTimer -= dt;
         if (w.turnTimer <= 0.0f)
         {
             w.o.fx = -w.o.fx;
             w.o.fy = -w.o.fy;
-            w.turnTimer = (float)GetRandomValue(20, 60) / 10.0f;
+            // En exploration, elle garde sa direction plus longtemps (6 à 14 s)
+            w.turnTimer = (w.forage == ForageState::Exploring)
+                        ? (float)GetRandomValue(60, 140) / 10.0f
+                        : (float)GetRandomValue(20, 60) / 10.0f;
         }
     }
 
@@ -566,6 +744,10 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
                 w.o.gx = 0;  w.o.gy = 1;
                 w.o.fy = 0;  if (w.o.fx == 0) w.o.fx = 1;
                 w.hasTarget = false;  w.goingHome = false;
+                if (w.forage == ForageState::GoingOut || w.forage == ForageState::GoingToFood)
+                    w.forage = ForageState::None;              // on recommencera
+                if (w.forage == ForageState::Returning)
+                    w.forage = ForageState::None, w.carrying = true;   // elle garde sa portion
                 w.path.clear();       w.searchTimer = 0.0f;
             }
             w.progress -= 1.0f;
@@ -591,6 +773,41 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
                 w.o.gx = 0;  w.o.gy = 1;
                 w.o.fy = 0;  if (w.o.fx == 0) w.o.fx = 1;
             }
+        }
+        else if (w.forage == ForageState::GoingOut || w.forage == ForageState::GoingToFood
+                 || w.forage == ForageState::Returning)
+        {
+            if (w.pathPos < w.path.size())
+            {
+                followPathStep(w, world);
+            }
+            else if (w.forage == ForageState::GoingOut)      // à la surface : explorer
+            {
+                w.forage      = ForageState::Exploring;
+                w.forageTimer = 0.0f;
+                w.canClimb    = false;
+                w.turnTimer   = (float)GetRandomValue(60, 140) / 10.0f;
+                standUp();
+            }
+            else if (w.forage == ForageState::GoingToFood)   // arrivée : détacher une portion
+            {
+                w.forage      = ForageState::Taking;
+                w.forageTimer = 0.0f;
+                standUp();
+            }
+            else                                             // au nid : déposer
+            {
+                colony.food += FOOD_PER_TRIP;
+                w.carrying = false;
+                w.forage   = ForageState::None;
+                w.canClimb = false;
+                w.searchTimer = 0.0f;                        // repartir tout de suite
+                standUp();
+            }
+        }
+        else if (w.forage == ForageState::Taking)
+        {
+            // immobile pendant la prise
         }
         else
         {
@@ -625,4 +842,14 @@ inline void drawWorker(const Worker& w, int camX, int camY, float light)
 
     unsigned char l = (unsigned char)(std::max(light, 0.35f) * 255.0f);
     DrawTexturePro(tex, src, dst, origin, w.angle, Color{ l, l, l, 255 });
+
+    // Portion portée dans les mandibules (devant la tête)
+    if (w.carrying)
+    {
+        int hx = w.x + 7 * w.o.fx - 3 * w.o.gx;
+        int hy = w.y + 7 * w.o.fy - 3 * w.o.gy;
+        Color c = (w.carriedType == FoodType::Seed) ? Color{ 214, 180, 110, 255 } : Color{ 200, 52, 56, 255 };
+        c = Color{ (unsigned char)(c.r * l / 255), (unsigned char)(c.g * l / 255), (unsigned char)(c.b * l / 255), 255 };
+        DrawRectangle(hx - camX - 1, hy - camY - 1, 3, 3, c);
+    }
 }

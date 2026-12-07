@@ -9,8 +9,10 @@
 #include "world/RoomPlacement.h"
 #include "world/Pathfinding.h"
 #include "world/DigPlan.h"
+#include "world/Food.h"
 #include "render/TerrainRenderer.h"
 #include "entities/Queen.h"
+#include "entities/Colony.h"
 #include "entities/Worker.h"
 
 constexpr int MIN_ZOOM = 8;   // 1 pixel écran par cellule (vue stratégique)
@@ -27,6 +29,7 @@ int main()
     // --- Monde ---
     WorldGrid world(3600, 1800);
     generateWorld(world, 1337);
+    std::vector<FoodSource> foods = generateFood(world, 1337);   // graines et fruits en surface
 
     // --- Loge de fondation : milieu de la carte, 160 cellules sous la surface ---
     int startX = world.width() / 2;
@@ -46,6 +49,7 @@ int main()
     std::vector<LightSource> lights = { { mushX, mushY - 3, 40.0f } };
 
     // --- La Reine, posée sur le sol de la loge, tournée vers le champignon ---
+    Colony colony;                   // réserves partagées (nourriture...)
     Queen queen;
     queen.x = (float)(startX - 4);
     queen.y = (float)mushY;          // même rangée de sol que le champignon
@@ -129,12 +133,12 @@ int main()
 
         // --- Déplacement caméra : vitesse constante à l'écran, quel que soit le zoom ---
         float dt = GetFrameTime();
-        updateQueen(queen, dt);
+        updateQueen(queen, colony.food, dt);
 
         // --- Ouvrières : déplacement et creusement ---
         dugCells.clear();
         assignSites(workers, plan);   // répartir les ouvrières entre les chantiers
-        for (Worker& w : workers) updateWorker(w, world, dt, dugCells, plan, workers);
+        for (Worker& w : workers) updateWorker(w, world, dt, dugCells, plan, workers, foods, colony);
 
         // Le terrain a changé : mettre à jour la zone concernée (+ portée de la lumière)
         if (!dugCells.empty())
@@ -268,6 +272,11 @@ int main()
         terrain.draw((int)camX, (int)camY, viewW, viewH);          // 1. le terrain
         terrain.drawDarkness((int)camX, (int)camY, viewW, viewH);  // 2. l'obscurité par-dessus
 
+        // Nourriture en surface (éclairée par le jour)
+        for (const FoodSource& f : foods)
+            if (f.x >= camX - 10 && f.x <= camX + viewW + 10)
+                drawFood(f, (int)camX, (int)camY, terrain.lightAt(f.x, f.y - 1));
+
         // Reine : après l'obscurité, avec la lumière de l'endroit où elle se trouve
         drawQueen(queen, (int)camX, (int)camY,
             terrain.lightAt((int)queen.x, (int)queen.y - 4));
@@ -349,7 +358,9 @@ int main()
         {   // Population et chantiers
             int idle = 0;
             for (const Worker& w : workers) if (w.site == 0) ++idle;
-            std::string line = TextFormat("Ouvrieres : %d  (libres : %d)", (int)workers.size(), idle);
+            int foragers = 0;
+            for (const Worker& w : workers) if (w.forage != ForageState::None || w.carrying) ++foragers;
+            std::string line = TextFormat("Ouvrieres : %d  (libres : %d, a la recolte : %d)", (int)workers.size(), idle, foragers);
             for (int s = 1; s < MAX_SITES; ++s)
             {
                 if (plan.remaining[s] == 0) continue;
@@ -361,6 +372,25 @@ int main()
         }
         if (limitReached)
             DrawText("Limite atteinte pour cette salle", 10, 34, 20, Color{ 255, 120, 120, 255 });
+
+        {   // Ressources et état de la Reine
+            const int x0 = 10, y0 = 60;
+            DrawText(TextFormat("Nourriture : %d", (int)colony.food), x0, y0, 20, Color{ 240, 200, 120, 255 });
+
+            float ratio = queen.health / queen.maxHealth;
+            Color bar = ratio > 0.6f ? Color{ 110, 210, 110, 255 }
+                      : ratio > 0.3f ? Color{ 235, 190, 70, 255 }
+                      :                Color{ 225, 80, 70, 255 };
+            DrawText("Reine", x0, y0 + 28, 20, WHITE);
+            DrawRectangle(x0 + 70, y0 + 30, 200, 16, Color{ 40, 40, 40, 200 });
+            DrawRectangle(x0 + 70, y0 + 30, (int)(200 * ratio), 16, bar);
+            DrawText(TextFormat("%d / %d", (int)queen.health, (int)queen.maxHealth), x0 + 280, y0 + 28, 20, WHITE);
+
+            const char* state = queen.health <= 0.0f ? "La Reine est morte"
+                              : queen.lying          ? (colony.food > 0.0f ? "Elle reprend des forces..." : "Epuisee : trouvez de la nourriture !")
+                              :                        "En forme";
+            DrawText(state, x0, y0 + 54, 20, queen.health <= 0.0f ? RED : Color{ 220, 220, 220, 255 });
+        }
 
         DrawFPS(GetScreenWidth() - 90, 8);
         EndDrawing();
