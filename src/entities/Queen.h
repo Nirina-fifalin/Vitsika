@@ -18,6 +18,15 @@ struct Queen
     float health    = 200.0f;
     float maxHealth = 500.0f;     // PV du GDD
     bool  eating    = false;      // en train de manger (jusqu'à 100 %)
+
+    // Vie au repos : quelques pas, des pauses, des antennes qui frémissent
+    bool  walking     = false;    // en train de marcher (pattes animées)
+    int   animStep    = 0;        // nombre de pas faits (pour alterner les pattes)
+    float stepAccum   = 0.0f;
+    float pauseTimer  = 3.0f;     // durée de la pause en cours
+    int   wanderDir   = 1;        // sens de la petite marche
+    int   wanderLeft  = 0;        // pas restants
+    float twitchTimer = 0.0f;     // antennes qui frémissent (> 0 = en cours)
 };
 
 // Réglages de la faim de la Reine
@@ -49,6 +58,34 @@ inline const std::vector<std::string>& queenStandingSprite()
     return sprite;
 }
 
+// Sprite debout avec variantes : legFrame (0/1 = pattes pour la marche),
+// twitch (antennes qui frémissent)
+inline const std::vector<std::string>& queenStandingFrame(int legFrame, bool twitch)
+{
+    static std::vector<std::string> frames[2][2];
+    static bool built = false;
+    if (!built)
+    {
+        for (int l = 0; l < 2; ++l)
+            for (int t = 0; t < 2; ++t)
+            {
+                std::vector<std::string> s = queenStandingSprite();
+                if (l == 1)   // pattes dans l'autre position
+                {
+                    s[11] = ".....kk......k.k..k.....";
+                    s[12] = ".....k......k...k..k....";
+                }
+                if (t == 1)   // antennes relevées
+                {
+                    s[0] = ".....................k..";
+                    s[1] = "....................k...";
+                }
+                frames[l][t] = s;
+            }
+        built = true;
+    }
+    return frames[legFrame & 1][twitch ? 1 : 0];
+}
 // Sprite couchée sur le ventre, pattes repliées, antennes tombantes (24 x 9)
 inline const std::vector<std::string>& queenLyingSprite()
 {
@@ -117,13 +154,15 @@ inline void updateQueen(Queen& q, float& colonyFood, float dt)
 // light = lumière reçue à l'endroit de la Reine (0..1)
 inline void drawQueen(const Queen& q, int camX, int camY, float light)
 {
-    const std::vector<std::string>& spr = q.lying ? queenLyingSprite() : queenStandingSprite();
+    const std::vector<std::string>& spr = q.lying
+        ? queenLyingSprite()
+        : queenStandingFrame(q.walking ? (q.animStep / 2) : 0, q.twitchTimer > 0.0f);
     const int h = (int)spr.size();
     const int w = (int)spr[0].size();
 
     // Coin haut-gauche du sprite : centré sur x, pieds sur la rangée y
     const int left = (int)q.x - w / 2 - camX;
-    const int top = (int)q.y - h + 1 - camY;
+    const int top  = (int)q.y - h + 1 - camY;
 
     // Lumière minimale : la Reine reste lisible, même dans le noir
     const float f = std::max(light, 0.35f);
@@ -131,35 +170,31 @@ inline void drawQueen(const Queen& q, int camX, int camY, float light)
         Color c = spriteColor(ch);
         return Color{ (unsigned char)(c.r * f), (unsigned char)(c.g * f),
                       (unsigned char)(c.b * f), 255 };
-        };
-
-    // Lit le sprite en tenant compte de l'orientation
-    auto pixelAt = [&](int rx, int ry) {
-        return spr[ry][q.facingRight ? rx : (w - 1 - rx)];
-        };
+    };
 
     for (int ry = 0; ry < h; ++ry)
         for (int rx = 0; rx < w; ++rx)
         {
-            char ch = pixelAt(rx, ry);
-            if (ch != '.') DrawPixel(left + rx, top + ry, spriteColor(ch));
+            char ch = spr[ry][q.facingRight ? rx : (w - 1 - rx)];
+            if (ch != '.') DrawPixel(left + rx, top + ry, shaded(ch));
         }
 
-    // Respiration faible (couchée) : brève inspiration toutes les 3 secondes
-    if (q.lying)
+    // Respiration : brève inspiration toutes les 3 secondes (pas pendant la marche).
+    // Le haut de l'abdomen remonte d'une cellule : il « gonfle ».
+    if (!q.walking)
     {
         const float PI_F = 3.14159265f;
-        bool inhale = std::sin(q.time * 2.0f * PI_F / 3.0f) > 0.5f;
+        bool inhale = std::sin(q.time * 2.0f * PI_F / 3.0f) > (q.lying ? 0.5f : 0.6f);
         if (inhale)
         {
-            // Le haut de l'abdomen remonte d'une cellule : il "gonfle"
-            const int ABDOMEN_W = 12;   // colonnes de l'abdomen (côté arrière)
-            for (int ry = 0; ry <= 3; ++ry)
+            const int ABDOMEN_W = 12;                    // colonnes de l'abdomen (à l'arrière)
+            const int top0 = q.lying ? 0 : 3;            // première rangée de l'abdomen
+            for (int ry = top0; ry <= top0 + 3; ++ry)
                 for (int i = 0; i < ABDOMEN_W; ++i)
                 {
-                    int rx = q.facingRight ? i : (w - 1 - i);   // l'abdomen est toujours à l'arrière
+                    int rx = q.facingRight ? i : (w - 1 - i);
                     char ch = spr[ry][i];
-                    if (ch != '.') DrawPixel(left + rx, top + ry - 1, spriteColor(ch));
+                    if (ch != '.') DrawPixel(left + rx, top + ry - 1, shaded(ch));
                 }
         }
     }

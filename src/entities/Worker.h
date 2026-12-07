@@ -57,6 +57,7 @@ struct Worker
     float  moveAngle = 0.0f;   // sur la paroi de fond : angle du déplacement
     float  mvx = 1.0f, mvy = 0.0f;   // direction de déplacement lissée (trajets)
     int    flipCooldown = 0;     // pas avant de pouvoir se retourner à nouveau
+    int    animStep = 0;         // pas faits (pour alterner les pattes)
 
     // Retour au nid (quand il n'y a plus de travail)
     int    homeX = 0;                 // point de repos dans le nid (sol de la loge)
@@ -113,29 +114,33 @@ inline const std::vector<std::string>& workerSprite()
     return sprite;
 }
 
-inline Texture2D& workerTexture()
+inline Texture2D& workerTexture(int frame = 0)
 {
-    static Texture2D tex{};
-    return tex;
+    static Texture2D tex[2]{};
+    return tex[frame & 1];
 }
 
 // À appeler après InitWindow
 inline void loadWorkerTexture()
 {
-    const std::vector<std::string>& spr = workerSprite();
-    Image img = GenImageColor((int)spr[0].size(), (int)spr.size(), BLANK);
-    for (int ry = 0; ry < (int)spr.size(); ++ry)
-        for (int rx = 0; rx < (int)spr[0].size(); ++rx)
-            if (spr[ry][rx] != '.') ImageDrawPixel(&img, rx, ry, spriteColor(spr[ry][rx]));
-    workerTexture() = LoadTextureFromImage(img);
-    UnloadImage(img);
-    SetTextureFilter(workerTexture(), TEXTURE_FILTER_POINT);
+    for (int f = 0; f < 2; ++f)
+    {
+        std::vector<std::string> spr = workerSprite();
+        if (f == 1) spr[6] = "...k.k.k.k..";   // pattes dans l'autre position (marche)
+        Image img = GenImageColor((int)spr[0].size(), (int)spr.size(), BLANK);
+        for (int ry = 0; ry < (int)spr.size(); ++ry)
+            for (int rx = 0; rx < (int)spr[0].size(); ++rx)
+                if (spr[ry][rx] != '.') ImageDrawPixel(&img, rx, ry, spriteColor(spr[ry][rx]));
+        workerTexture(f) = LoadTextureFromImage(img);
+        UnloadImage(img);
+        SetTextureFilter(workerTexture(f), TEXTURE_FILTER_POINT);
+    }
 }
 
-// À appeler avant CloseWindow
 inline void unloadWorkerTexture()
 {
-    UnloadTexture(workerTexture());
+    UnloadTexture(workerTexture(0));
+    UnloadTexture(workerTexture(1));
 }
 
 // ======================= Cellules =======================
@@ -811,6 +816,7 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
     w.progress += WORKER_SPEED * dt;
     while (w.progress >= 1.0f)
     {
+        const int px0 = w.x, py0 = w.y;   // pour savoir si elle a bougé (pattes)
         // Plus rien sous les pattes (une autre ouvrière a creusé son appui) : chute
         if (!hasSupport(world, w.x, w.y))
         {
@@ -903,6 +909,7 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
                 stepWorker(w, world);
             }
         }
+        if (w.x != px0 || w.y != py0) ++w.animStep;
         w.progress -= 1.0f;
     }
 
@@ -921,7 +928,7 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
 
 inline void drawWorker(const Worker& w, int camX, int camY, float light)
 {
-    const Texture2D& tex = workerTexture();
+    const Texture2D& tex = workerTexture(w.animStep / 2);   // alterne les pattes en marchant
 
     // Sens de la fourmi : f x g = +1 (comme le sprite) ou -1 (retourné)
     bool flip = w.backWall ? w.faceLeft : (w.o.fx * w.o.gy - w.o.fy * w.o.gx) < 0;

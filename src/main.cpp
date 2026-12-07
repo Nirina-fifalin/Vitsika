@@ -137,6 +137,10 @@ int main()
         // --- Déplacement caméra : vitesse constante à l'écran, quel que soit le zoom ---
         float dt = GetFrameTime();
         updateQueen(queen, colony.food, dt);
+        if (!queenMove.active)   // vie au repos dans sa chambre
+            updateQueenIdle(queen, world, dt,
+                            queenMove.done ? queenMove.destX : startX - 4,   // milieu de sa chambre
+                            queenMove.done ? 10 : 3);                       // la loge est étroite
 
         // --- Ouvrières : déplacement et creusement ---
         dugCells.clear();
@@ -270,7 +274,7 @@ int main()
         if (updateQueenMove(queenMove, queen, world, dt))
         {
             // Arrivée : un champignon pousse dans la nouvelle chambre, et le nid s'y installe
-            lights.push_back({ queenMove.destX + 12, queenMove.destY - 3, 40.0f });
+            lights.push_back({ queenMove.destX + 24, queenMove.destY - 3, 40.0f });   // près du mur, loin de la Reine
             terrain.setLights(lights);
             terrain.rebuildRegion(world, queenMove.destX - 60, queenMove.destY - 60,
                                          queenMove.destX + 60, queenMove.destY + 20);
