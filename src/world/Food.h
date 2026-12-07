@@ -22,6 +22,7 @@ struct FoodSource
     FoodType type = FoodType::Seed;
     int      amount = 0;   // portions restantes (une ouvrière en emporte une à la fois)
     bool     discovered = false;   // repérée par une exploratrice ?
+    float    retryAt = 0.0f;       // inaccessible : ne pas réessayer avant cet instant
 };
 
 // Éparpille des graines et des fruits le long de la surface (même seed = même carte)

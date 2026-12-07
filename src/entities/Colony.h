@@ -5,6 +5,7 @@
 struct Colony
 {
     float food = 0.0f;        // réserves de nourriture (portions)
+    float time = 0.0f;        // horloge de la partie (secondes)
 
     // Surface déjà explorée : de exploredMinX à exploredMaxX (colonnes)
     int exploredMinX = INT_MAX;

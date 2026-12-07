@@ -136,6 +136,7 @@ int main()
 
         // --- Déplacement caméra : vitesse constante à l'écran, quel que soit le zoom ---
         float dt = GetFrameTime();
+        colony.time += dt;   // horloge de la partie
         updateQueen(queen, colony.food, dt);
         if (!queenMove.active)   // vie au repos dans sa chambre
             updateQueenIdle(queen, world, dt,

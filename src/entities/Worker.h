@@ -336,14 +336,27 @@ inline bool bfsPath(const WorldGrid& world, int sx, int sy, int R, Goal isGoal, 
                     bool allowCeiling = true)
 {
     const int S = 2 * R + 1;
-    std::vector<float> dist(S * S, 1e30f);
-    std::vector<int>   parent(S * S, -2);   // -2 = pas encore vue, -1 = départ
+
+    // Tampons réutilisés d'une recherche à l'autre (au lieu d'allouer des millions
+    // de cases à chaque fois) : on ne remet à zéro que les cases touchées.
+    static std::vector<float> dist;
+    static std::vector<int>   parent;
+    static std::vector<int>   touched;
+    if ((int)dist.size() < S * S) { dist.assign(S * S, 1e30f); parent.assign(S * S, -2); }
+    struct Reset   // remise à zéro automatique en sortant de la fonction
+    {
+        ~Reset() { for (int i : touched) { dist[i] = 1e30f; parent[i] = -2; } touched.clear(); }
+    } reset;
+
     using Node = std::pair<float, int>;
     std::priority_queue<Node, std::vector<Node>, std::greater<Node>> open;
+    int expanded = 0;
+    const int MAX_EXPANDED = 120000;   // sécurité : on abandonne au-delà
 
     const int start = R * S + R;
     dist[start]   = 0.0f;
     parent[start] = -1;
+    touched.push_back(start);
     open.push({ 0.0f, start });
 
     const int dx[8] = { 1, -1, 0,  0, 1,  1, -1, -1 };
@@ -354,6 +367,7 @@ inline bool bfsPath(const WorldGrid& world, int sx, int sy, int R, Goal isGoal, 
         auto [d, li] = open.top();
         open.pop();
         if (d > dist[li]) continue;
+        if (++expanded > MAX_EXPANDED) return false;
         int x = sx + (li % S) - R;
         int y = sy + (li / S) - R;
 
@@ -380,6 +394,7 @@ inline bool bfsPath(const WorldGrid& world, int sx, int sy, int R, Goal isGoal, 
             int   nli = nly * S + nlx;
             if (nd < dist[nli])
             {
+                if (parent[nli] == -2) touched.push_back(nli);
                 dist[nli]   = nd;
                 parent[nli] = li;
                 open.push({ nd, nli });
@@ -601,6 +616,7 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
     // Chercher un front de taille depuis la position actuelle
     auto acquireJob = [&]() -> bool
     {
+        if (!plan.hasWork()) return false;   // aucun chantier : inutile de chercher
         // D'abord son propre chantier ; s'il est bloqué, aider ailleurs (sans changer d'affectation)
         bool found = w.site != 0
                   && findDigJob(world, w.x, w.y, w.targetX, w.targetY, w.path, plan, w, all, w.site);
@@ -652,7 +668,8 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
     {
         std::vector<int> order;
         for (int i = 0; i < (int)foods.size(); ++i)
-            if (foods[i].discovered && foods[i].amount > 0) order.push_back(i);
+            if (foods[i].discovered && foods[i].amount > 0 && foods[i].retryAt <= colony.time)
+                order.push_back(i);
         std::sort(order.begin(), order.end(), [&](int a, int b) {
             return std::abs(foods[a].x - w.x) < std::abs(foods[b].x - w.x); });
         for (size_t k = 0; k < order.size() && k < 3; ++k)
@@ -669,6 +686,7 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
                 w.goingHome = false;
                 return true;
             }
+            foods[order[k]].retryAt = colony.time + 20.0f;   // inaccessible d'ici : plus tard
         }
         return false;
     };
@@ -760,11 +778,17 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
             colony.exploredMinX = std::min(colony.exploredMinX, w.x);
             colony.exploredMaxX = std::max(colony.exploredMaxX, w.x);
         }
+        bool found = false;
         for (FoodSource& f : foods)
             if (!f.discovered && f.amount > 0
                 && std::abs(f.x - w.x) <= DISCOVER_RANGE && std::abs(f.y - w.y) <= DISCOVER_RANGE / 2)
+            {
                 f.discovered = true;
-        if (!goToKnownFood() && w.forageTimer > EXPLORE_TIMEOUT)
+                found = true;
+            }
+        // Chercher un chemin seulement après une découverte, ou une fois par seconde
+        bool tryNow = found || std::fmod(w.forageTimer, 1.0f) < dt;
+        if ((!tryNow || !goToKnownFood()) && w.forageTimer > EXPLORE_TIMEOUT)
         {
             w.forage = ForageState::None;      // rien trouvé : rentrer
             goHome();
