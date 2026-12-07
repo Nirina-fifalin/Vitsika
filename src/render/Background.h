@@ -25,21 +25,54 @@ inline uint32_t grassHash(int i, uint32_t seed)
     return h ^ (h >> 16);
 }
 
+// Tampon d'image de la taille de la vue : les herbes y sont dessinées pixel par pixel
+// sur le processeur, puis envoyées en UNE seule texture (au lieu de dizaines de
+// milliers de petits rectangles, qui faisaient chuter les FPS en surface).
+struct BackgroundBuffer
+{
+    int w = 0, h = 0;
+    std::vector<Color> px;
+    Texture2D tex{};
+
+    void resize(int nw, int nh)
+    {
+        if (nw == w && nh == h) return;
+        if (tex.id != 0) UnloadTexture(tex);
+        w = nw;  h = nh;
+        px.assign((size_t)w * h, BLANK);
+        Image img = GenImageColor(w, h, BLANK);
+        tex = LoadTextureFromImage(img);
+        UnloadImage(img);
+        SetTextureFilter(tex, TEXTURE_FILTER_POINT);
+    }
+    void put(int x, int y, Color c)
+    {
+        if (x >= 0 && y >= 0 && x < w && y < h) px[(size_t)y * w + x] = c;
+    }
+};
+
+inline BackgroundBuffer& backgroundBuffer()
+{
+    static BackgroundBuffer buf;
+    return buf;
+}
+
 // Un brin d'herbe façon pixel art : dessiné rangée par rangée, jamais plus fin
 // qu'un pixel (pas de pointe fragmentée), avec un liseré sombre pour le volume
-inline void drawBlade(float baseX, float baseY, float height, float width, float lean, Color c)
+inline void drawBlade(BackgroundBuffer& buf, float baseX, float baseY, float height, float width, float lean, Color c)
 {
     const Color dark{ (unsigned char)(c.r * 0.75f), (unsigned char)(c.g * 0.75f), (unsigned char)(c.b * 0.75f), 255 };
     const int rows = (int)height;
     for (int k = 0; k < rows; ++k)
     {
+        int y = (int)baseY - k;
+        if (y < 0) break;                                    // au-dessus de la vue
+        if (y >= buf.h) continue;                            // sous la vue
         float t  = (float)k / rows;
         float cx = baseX + lean * t * t;                     // courbure : la pointe penche plus
         int   w  = std::max(1, (int)std::lround(width * (1.0f - t)));
         int   x0 = (int)std::lround(cx - w / 2.0f);
-        int   y  = (int)baseY - k;
-        DrawRectangle(x0, y, w, 1, c);
-        if (w >= 2) DrawRectangle(x0, y, 1, 1, dark);       // liseré à gauche
+        for (int i = 0; i < w; ++i) buf.put(x0 + i, y, (i == 0 && w >= 2) ? dark : c);   // liseré à gauche
     }
 }
 
@@ -47,8 +80,25 @@ inline void drawBlade(float baseX, float baseY, float height, float width, float
 inline void drawBackground(int camX, int camY, int viewW, int viewH,
                            const std::vector<int>& surfaceY, float time)
 {
+    // Rien à dessiner si toute la vue est sous terre
+    const int W = (int)surfaceY.size();
+    bool skyVisible = false;
+    for (int x = std::max(0, camX); x < std::min(W, camX + viewW) && !skyVisible; ++x)
+        skyVisible = surfaceY[x] > camY;
+    if (!skyVisible) return;
+
+    BackgroundBuffer& buf = backgroundBuffer();
+    buf.resize(viewW, viewH);
+
     // Ciel : dégradé, plus pâle vers l'horizon
-    DrawRectangleGradientV(0, 0, viewW, viewH, Color{ 112, 172, 214, 255 }, Color{ 176, 214, 230, 255 });
+    const Color top{ 112, 172, 214, 255 }, bottom{ 176, 214, 230, 255 };
+    for (int y = 0; y < viewH; ++y)
+    {
+        float t = (float)y / std::max(1, viewH - 1);
+        Color c{ (unsigned char)(top.r + (bottom.r - top.r) * t), (unsigned char)(top.g + (bottom.g - top.g) * t),
+                 (unsigned char)(top.b + (bottom.b - top.b) * t), 255 };
+        std::fill(buf.px.begin() + (size_t)y * viewW, buf.px.begin() + (size_t)(y + 1) * viewW, c);
+    }
 
     static const GrassLayer layers[3] =
     {
@@ -57,7 +107,6 @@ inline void drawBackground(int camX, int camY, int viewW, int viewH,
         { 0.85f, 3,  40,  95, Color{  56, 112,  52, 255 }, 37u },   // proche : verte, sombre
     };
 
-    const int W = (int)surfaceY.size();
     for (const GrassLayer& L : layers)
     {
         // Les brins sont rangés dans l'espace de la couche, qui défile moins vite
@@ -79,7 +128,10 @@ inline void drawBackground(int camX, int camY, int viewW, int viewH,
             float baseY  = (float)(surfaceY[wx] - camY) + 2.0f;          // posé sur le sol
 
             if (baseY - height > viewH || baseY < -10) continue;          // hors de l'écran
-            drawBlade(sx, baseY, height, width, lean + sway, L.color);
+            drawBlade(buf, sx, baseY, height, width, lean + sway, L.color);
         }
     }
+
+    UpdateTexture(buf.tex, buf.px.data());
+    DrawTexture(buf.tex, 0, 0, WHITE);
 }

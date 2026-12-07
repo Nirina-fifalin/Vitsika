@@ -117,10 +117,10 @@ namespace
     // ---------- Obscurité ----------
 
     constexpr int   LIGHT_FADE = 30;    // épaisseur de la pénombre sous la surface (cellules)
-    constexpr int   LIGHT_STEPS = 5;     // nombre de paliers de lumière
+    constexpr int   LIGHT_STEPS = 8;     // nombre de paliers de lumière (plus doux)
     constexpr unsigned char PLAN_MAX_DARK = 140; // les plans restent un peu visibles
-    constexpr unsigned char NEST_MAX_DARK = 170; // galeries creusées par la colonie : pénombre
-    constexpr unsigned char WALL_MAX_DARK = 200; // leurs parois : un peu plus sombres
+    constexpr unsigned char NEST_MAX_DARK = 228; // galeries non éclairées : presque noires
+    constexpr unsigned char WALL_MAX_DARK = 238; // leurs parois : à peine devinées
 
     // Première cellule non-ciel de la colonne x = la surface
     int surfaceAt(const WorldGrid& world, int x)
@@ -308,7 +308,9 @@ void TerrainRenderer::computeGlow(const WorldGrid& world)
             int wx = x0 + lx, wy = y0 + ly;
 
             // Éclaire cette cellule (on garde la plus forte lumière reçue)
-            uint8_t g = (uint8_t)((1.0f - d / l.radius) * 255.0f);
+            // Décroissance douce : cœur lumineux, bord qui s'éteint progressivement
+            float t = d / l.radius;
+            uint8_t g = (uint8_t)((1.0f - t * t) * 255.0f);
             uint8_t& cell = m_glow[wy * W + wx];
             cell = std::max(cell, g);
 

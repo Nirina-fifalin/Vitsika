@@ -7,6 +7,7 @@
 #include "world/RoomPlacement.h"
 #include "entities/Worker.h"
 #include "entities/Brood.h"
+#include "render/TerrainRenderer.h"
 
 // ======================= Nourrices =======================
 // Elles portent les œufs pondus près de la Reine jusqu'au Couvain.
@@ -14,6 +15,11 @@
 
 constexpr int   NURSE_PICK_DIST = 3;     // distance pour saisir / déposer un œuf
 constexpr float NURSE_RETRY     = 2.0f;  // attente après un chemin introuvable (s)
+constexpr float SPORE_RADIUS    = 24.0f; // portée de la lumière d'une tache de spores
+constexpr int   MAX_SPORES      = 40;    // taches au plus (performances)
+constexpr float SPORE_DARK      = 0.30f; // en dessous de cette lumière, l'endroit est « sombre »
+constexpr float PLANT_TIME      = 3.0f;  // durée pour semer (s)
+constexpr float PATROL_PAUSE    = 1.5f;  // pause entre deux étapes de la ronde (s)
 
 // Première cellule de sol sous (x, y) dans une salle
 inline int floorBelow(const WorldGrid& world, int x, int y)
@@ -88,8 +94,42 @@ inline void releaseNurse(Worker& w, std::vector<Egg>& eggs)
     w.nurseEgg = -1;  w.nurseCarrying = false;
 }
 
+// Une étape de ronde : une cellule de galerie au hasard dans la colonie
+inline bool patrolTarget(const WorldGrid& world, const std::vector<PlacedRoom>& rooms, int& tx, int& ty)
+{
+    int x0 = INT_MAX, y0 = INT_MAX, x1 = INT_MIN, y1 = INT_MIN;
+    for (const PlacedRoom& r : rooms)
+    {
+        if (r.type == RoomType::Entrance || (r.site != 0 && !r.built)) continue;   // sous terre, salles finies
+        const RoomTemplate& t = templateOf(r.type);
+        x0 = std::min(x0, r.originX - 20);           y0 = std::min(y0, r.originY - 20);
+        x1 = std::max(x1, r.originX + t.width() + 20); y1 = std::max(y1, r.originY + t.height() + 20);
+    }
+    if (x0 > x1) return false;
+    for (int tries = 0; tries < 80; ++tries)
+    {
+        int x = GetRandomValue(x0, x1), y = GetRandomValue(y0, y1);
+        if (world.inBounds(x, y) && world.at(x, y).type == CellType::TunnelAir && isStandable(world, x, y))
+        { tx = x; ty = y; return true; }
+    }
+    return false;
+}
+
+// Assez sombre, et pas de spores déjà semées tout près
+inline bool needsSpores(const TerrainRenderer& terrain, const std::vector<LightSource>& spores, int x, int y)
+{
+    if ((int)spores.size() >= MAX_SPORES) return false;
+    if (terrain.lightAt(x, y - 2) >= SPORE_DARK) return false;
+    for (const LightSource& s : spores)
+        if (std::abs(s.x - x) < 26 && std::abs(s.y - y) < 16) return false;
+    return true;
+}
+
+// newSpores : taches semées cette image (main.cpp les ajoute à la lumière)
 inline void updateNurses(std::vector<Worker>& workers, std::vector<Egg>& eggs,
-                         const std::vector<PlacedRoom>& rooms, const WorldGrid& world, float dt)
+                         const std::vector<PlacedRoom>& rooms, const WorldGrid& world, float dt,
+                         const TerrainRenderer& terrain, const std::vector<LightSource>& spores,
+                         std::vector<LightSource>& newSpores)
 {
     // Le premier Couvain terminé reçoit les œufs (plusieurs Couvains : plus tard)
     int broodRoom = -1;
@@ -100,35 +140,74 @@ inline void updateNurses(std::vector<Worker>& workers, std::vector<Egg>& eggs,
     {
         Worker& w = workers[i];
         if (w.caste != Caste::Nurse) continue;
-        if (broodRoom < 0) { if (w.nurseEgg >= 0) releaseNurse(w, eggs); continue; }
-
-        const PlacedRoom& r = rooms[broodRoom];
-        const RoomTemplate& t = templateOf(r.type);
-        roomFloor(world, r, r.originX + t.width() / 2, w.homeX, w.homeY);   // sa place : le Couvain
-
         w.nurseTimer -= dt;
+        if (broodRoom < 0 && w.nurseEgg >= 0) releaseNurse(w, eggs);
+
+        if (broodRoom >= 0)
+        {
+            const PlacedRoom& br = rooms[broodRoom];
+            roomFloor(world, br, br.originX + templateOf(br.type).width() / 2, w.homeX, w.homeY);   // sa place : le Couvain
+        }
+
         Egg* egg = findEgg(eggs, w.nurseEgg);
         if (w.nurseEgg >= 0 && !egg) { w.nurseEgg = -1; w.nurseCarrying = false; }   // éclos entre-temps
 
-        if (w.nurseEgg < 0)                                        // 1. choisir un œuf à porter
+        if (w.nurseEgg < 0)
         {
-            if (w.nurseTimer > 0.0f) continue;
+            // 1. Un œuf à porter ? C'est la priorité (on interrompt la ronde)
             Egg* best = nullptr;  int bestD = INT_MAX;
-            for (Egg& e : eggs)
+            if (broodRoom >= 0 && w.plantTimer <= 0.0f)
+                for (Egg& e : eggs)
+                {
+                    if (e.inBrood || e.carrier >= 0) continue;
+                    int d = std::abs(e.x - w.x) + std::abs(e.y - w.y);
+                    if (d < bestD) { bestD = d; best = &e; }
+                }
+            if (best && w.nurseTimer <= 0.0f)
             {
-                if (e.inBrood || e.carrier >= 0) continue;
-                int d = std::abs(e.x - w.x) + std::abs(e.y - w.y);
-                if (d < bestD) { bestD = d; best = &e; }
+                if (nursePath(world, w, best->x, best->y))
+                {
+                    best->carrier = i;
+                    w.nurseEgg = best->id;
+                    w.nursePatrol = false;
+                }
+                else w.nurseTimer = NURSE_RETRY;
+                continue;
             }
-            if (!best) continue;
-            if (nursePath(world, w, best->x, best->y))
+            if (best) continue;
+
+            // 2. Sinon : ronde dans la colonie, et spores là où il fait sombre
+            if (w.plantTimer > 0.0f)                       // en train de semer : immobile
             {
-                best->carrier = i;
-                w.nurseEgg = best->id;
+                w.plantTimer -= dt;
+                if (w.plantTimer <= 0.0f)
+                {
+                    if (needsSpores(terrain, spores, w.x, w.y))
+                    {
+                        bool dup = false;   // deux Nourrices au même endroit dans la même image
+                        for (const LightSource& n : newSpores) dup |= std::abs(n.x - w.x) < 26 && std::abs(n.y - w.y) < 16;
+                        if (!dup) newSpores.push_back({ w.x, w.y - 2, SPORE_RADIUS });
+                    }
+                    w.nurseTimer = PATROL_PAUSE;
+                }
+                continue;
             }
-            else w.nurseTimer = NURSE_RETRY;
+            if (w.goingHome) continue;                     // en route vers l'étape
+            if (w.nursePatrol && needsSpores(terrain, spores, w.x, w.y))
+            {
+                w.plantTimer = PLANT_TIME;                 // arrivée dans le noir : semer
+                continue;
+            }
+            if (w.nurseTimer > 0.0f) continue;             // petite pause entre deux étapes
+            int tx, ty;
+            if (patrolTarget(world, rooms, tx, ty) && nursePath(world, w, tx, ty))
+                w.nursePatrol = true;
+            else
+                w.nurseTimer = 1.0f;
             continue;
         }
+
+        const PlacedRoom& r = rooms[broodRoom];
 
         if (w.goingHome) continue;                                 // en route
 

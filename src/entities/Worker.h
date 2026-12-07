@@ -72,6 +72,8 @@ struct Worker
     int   nurseEgg      = -1;      // Nourrice : œuf dont elle s'occupe (id), -1 = aucun
     bool  nurseCarrying = false;   // Nourrice : l'œuf est dans ses mandibules
     float nurseTimer    = 0.0f;    // Nourrice : attente avant de réessayer
+    bool  nursePatrol   = false;   // Nourrice : en ronde dans la colonie
+    float plantTimer    = 0.0f;    // Nourrice : temps restant pour semer des spores
     ForageState forage = ForageState::None;
     int    foodIndex   = -1;          // source visée
     bool   carrying    = false;       // porte une portion ?
@@ -790,7 +792,22 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
     {
         if (w.forage != ForageState::None) return true;
         if (colony.food + FOOD_PER_TRIP > colony.foodCap) return false;   // stock plein : inutile de récolter
-        if (goToKnownFood()) return true;
+
+        // Faut-il explorer plutôt qu'aller à une source connue ?
+        // Oui pour une Exploratrice, ou si personne n'explore et que l'inconnu est plus
+        // proche que la source connue la plus proche (sinon tout le monde file au même endroit)
+        int nearestKnown = INT_MAX;
+        for (const FoodSource& f : foods)
+            if (f.discovered && f.amount > 0) nearestKnown = std::min(nearestKnown, std::abs(f.x - w.x));
+        int edgeDist = 0;
+        if (colony.exploredMinX != INT_MAX)
+            edgeDist = std::min(std::abs(w.x - colony.exploredMinX), std::abs(colony.exploredMaxX - w.x));
+        int explorers = 0;
+        for (const Worker& o : all)
+            if (&o != &w && (o.forage == ForageState::Exploring || o.forage == ForageState::GoingOut)) ++explorers;
+        bool explore = w.caste == Caste::Scout || (explorers == 0 && edgeDist < nearestKnown);
+
+        if (!explore && goToKnownFood()) return true;
         auto atSurface = [&](int x, int y) {
             return world.at(x, y).type == CellType::Sky && isStandable(world, x, y); };
         if (bfsPath(world, w.x, w.y, 400, atSurface, w.path))
@@ -842,7 +859,7 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
         if (w.searchTimer <= 0.0f)
         {
             w.searchTimer = 0.5f;
-            if (w.caste == Caste::Nurse) { if (w.nurseEgg < 0) goHome(); }   // la Nourrice reste au nid
+            if (w.caste == Caste::Nurse) { if (w.nurseEgg < 0 && !w.nursePatrol) goHome(); }   // la Nourrice reste au nid
             else if (!acquireJob() && (w.site == 0 || !plan.hasWork()) && !startForaging()) goHome();
         }
     }
@@ -1007,12 +1024,18 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
                 w.forageTimer = 0.0f;
                 w.canClimb    = false;
                 standUp();
-                // Partir vers le bord le plus proche de la zone déjà explorée
+                // Se répartir : partir du côté où il y a le moins d'exploratrices.
+                // À égalité, vers le bord le plus proche de la zone déjà explorée.
                 if (colony.exploredMinX == INT_MAX) colony.exploredMinX = colony.exploredMaxX = w.x;
+                int goingLeft = 0, goingRight = 0;
+                for (const Worker& o : all)
+                    if (&o != &w && o.forage == ForageState::Exploring)
+                        (o.o.fx < 0 ? goingLeft : goingRight)++;
                 int toLeft  = w.x - colony.exploredMinX;
                 int toRight = colony.exploredMaxX - w.x;
-                w.o.fx = (toLeft < toRight) ? -1 : 1;
-                if (toLeft == toRight) w.o.fx = (GetRandomValue(0, 1) == 0) ? -1 : 1;
+                if (goingLeft != goingRight)   w.o.fx = (goingLeft < goingRight) ? -1 : 1;
+                else if (toLeft != toRight)    w.o.fx = (toLeft < toRight) ? -1 : 1;
+                else                           w.o.fx = (GetRandomValue(0, 1) == 0) ? -1 : 1;
             }
             else if (w.forage == ForageState::GoingToFood)   // arrivée : détacher une portion
             {

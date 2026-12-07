@@ -61,7 +61,8 @@ int main()
     // Champignon luminescent posé sur le sol de la loge, un peu à droite du centre
     int mushX = startX + 11;
     int mushY = foundY + founding.height() - 1;
-    std::vector<LightSource> lights = { { mushX, mushY - 3, 40.0f } };
+    std::vector<LightSource> lights = { { mushX, mushY - 3, 40.0f } };   // champignons
+    std::vector<LightSource> spores;                                       // taches de spores (Nourrices)
 
     // --- La Reine, posée sur le sol de la loge, tournée vers le champignon ---
     std::vector<Egg> eggs;
@@ -370,7 +371,19 @@ int main()
         }
         else if (colony.layQueue.empty()) layProgress = 0.0f;   // file vidée : on repart de zéro
         // --- Nourrices : porter les œufs au Couvain ---
-        updateNurses(workers, eggs, rooms, world, dt);
+        {
+            std::vector<LightSource> newSpores;
+            updateNurses(workers, eggs, rooms, world, dt, terrain, spores, newSpores);
+            for (const LightSource& sp : newSpores)       // nouvelle tache : éclairer autour d'elle
+            {
+                spores.push_back(sp);
+                std::vector<LightSource> all = lights;
+                all.insert(all.end(), spores.begin(), spores.end());
+                terrain.setLights(all);
+                int R = (int)sp.radius + 2;
+                terrain.rebuildRegion(world, sp.x - R, sp.y - R, sp.x + R, sp.y + R);
+            }
+        }
         bool hasBroodRoom = false;
         for (const PlacedRoom& r : rooms) hasBroodRoom |= r.type == RoomType::Brood && r.built;
         int nurseCount = 0;
@@ -395,7 +408,11 @@ int main()
         {
             // Arrivée : un champignon pousse dans la nouvelle chambre, et le nid s'y installe
             lights.push_back({ queenMove.destX + 24, queenMove.destY - 3, 40.0f });   // près du mur, loin de la Reine
-            terrain.setLights(lights);
+            {
+                std::vector<LightSource> all = lights;
+                all.insert(all.end(), spores.begin(), spores.end());
+                terrain.setLights(all);
+            }
             terrain.rebuildRegion(world, queenMove.destX - 60, queenMove.destY - 60,
                                          queenMove.destX + 60, queenMove.destY + 20);
             for (Worker& w : workers) { w.homeX = queenMove.destX; w.homeY = queenMove.destY; }
@@ -492,6 +509,21 @@ int main()
             DrawRectangle(px, py - 3, 1, 3, stem);   // pied
             DrawRectangle(px - 2, py - 5, 5, 2, cap);    // chapeau
             DrawRectangle(px - 1, py - 6, 3, 1, cap);    // sommet du chapeau
+        }
+
+        // Taches de spores : mousse luminescente sur le sol
+        for (const LightSource& sp : spores)
+        {
+            int px = sp.x - (int)camX;
+            int py = sp.y + 2 - (int)camY;   // la lumière est 2 cellules au-dessus du sol
+            for (int k = -3; k <= 3; ++k)
+            {
+                unsigned n = (unsigned)((sp.x + k) * 2654435761u ^ sp.y * 40503u);
+                int h = (k == 0) ? 2 : (int)((n >> 9) % 2);              // touffes irrégulières
+                Color c = ((n >> 5) % 3 == 0) ? Color{ 150, 255, 230, 255 } : Color{ 60, 200, 210, 255 };
+                if (std::abs(k) == 3 && (n >> 11) % 2) continue;
+                DrawRectangle(px + k, py - h, 1, h + 1, c);
+            }
         }
 
         // Aperçu du couloir : lignes jaunes entre les points du chemin
