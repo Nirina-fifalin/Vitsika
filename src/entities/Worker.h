@@ -68,6 +68,10 @@ struct Worker
     int    site = 0;                  // chantier auquel elle est affectée (0 = aucun)
 
     // Récolte
+    Caste caste = Caste::Worker;   // caste de naissance (rôles propres : plus tard)
+    int   nurseEgg      = -1;      // Nourrice : œuf dont elle s'occupe (id), -1 = aucun
+    bool  nurseCarrying = false;   // Nourrice : l'œuf est dans ses mandibules
+    float nurseTimer    = 0.0f;    // Nourrice : attente avant de réessayer
     ForageState forage = ForageState::None;
     int    foodIndex   = -1;          // source visée
     bool   carrying    = false;       // porte une portion ?
@@ -99,48 +103,132 @@ inline Worker makeWorker(int x, int y, int dir, float turnTimer)
 
 // ======================= Sprite -> texture =======================
 
-inline const std::vector<std::string>& workerSprite()
+// Deux images par caste (pattes A / pattes B), tête à droite, pieds sur la dernière rangée
+struct CasteSprite { std::vector<std::string> a, b; };
+
+inline const CasteSprite& casteSprite(Caste c)
 {
-    static const std::vector<std::string> sprite =
+    static const CasteSprite sprites[CASTE_COUNT] =
     {
-        ".........k..",
-        "........k...",
-        ".kkk...kkkk.",
-        "kbhbkkkbbebk",
-        "kbbbkdkbbbbk",
-        ".kkk.k.kkkk.",
-        "..k.k.k.k...",
+        // Ouvrière : le modèle de base
+        { { ".........k..",
+            "........k...",
+            ".kkk...kkkk.",
+            "kbhbkkkbbebk",
+            "kbbbkdkbbbbk",
+            ".kkk.k.kkkk.",
+            "..k.k.k.k..." },
+          { ".........k..",
+            "........k...",
+            ".kkk...kkkk.",
+            "kbhbkkkbbebk",
+            "kbbbkdkbbbbk",
+            ".kkk.k.kkkk.",
+            "...k.k.k.k.." } },
+        // Nourrice : plus petite (et plus claire, voir casteColor)
+        { { "........k.",
+            ".......k..",
+            ".kk...kkk.",
+            "khbkkkbebk",
+            ".kk.d.kkk.",
+            "..k.k.k.k." },
+          { "........k.",
+            ".......k..",
+            ".kk...kkk.",
+            "khbkkkbebk",
+            ".kk.d.kkk.",
+            "...k.k.k.." } },
+        // Exploratrice : fine, longues pattes, longues antennes
+        { { "...........k.",
+            "..........k..",
+            ".........k...",
+            ".kk.....kkkk.",
+            "khbkkdkkbbebk",
+            ".kk..k.k.kkk.",
+            "..k..k.k..k..",
+            ".k...k..k..k." },
+          { "...........k.",
+            "..........k..",
+            ".........k...",
+            ".kk.....kkkk.",
+            "khbkkdkkbbebk",
+            ".kk..k.k.kkk.",
+            "...k.k.k.k...",
+            "..k...k...k.." } },
+        // Soldat : gros, grosse tête et mandibules
+        { { "...........k...",
+            "..........k....",
+            ".kkkk...kkkkk..",
+            "kbhbbkkkbbbebk.",
+            "kbbbbkdkbbbbbkk",
+            "kbbbbk.kbbbbk.k",
+            ".kkkk.k.kkkkkk.",
+            "..k.k.k.k.k...." },
+          { "...........k...",
+            "..........k....",
+            ".kkkk...kkkkk..",
+            "kbhbbkkkbbbebk.",
+            "kbbbbkdkbbbbbkk",
+            "kbbbbk.kbbbbk.k",
+            ".kkkk.k.kkkkkk.",
+            "...k.k.k.k.k..." } },
     };
-    return sprite;
+    return sprites[(int)c];
 }
 
-inline Texture2D& workerTexture(int frame = 0)
+// Couleur d'un pixel selon la caste (même palette que la Reine, nuancée)
+inline Color casteColor(Caste c, char ch)
 {
-    static Texture2D tex[2]{};
-    return tex[frame & 1];
+    Color col = spriteColor(ch);
+    auto mix = [](Color a, Color b, float t) {
+        return Color{ (unsigned char)(a.r + (b.r - a.r) * t), (unsigned char)(a.g + (b.g - a.g) * t),
+                      (unsigned char)(a.b + (b.b - a.b) * t), 255 }; };
+    if (ch == 'e') return col;                                               // l'œil ne change pas
+    if (c == Caste::Nurse)   return mix(col, Color{ 236, 200, 160, 255 }, ch == 'k' ? 0.2f : 0.45f);   // pâle
+    if (c == Caste::Soldier) return mix(col, Color{ 60, 20, 12, 255 },   0.3f);                       // sombre
+    if (c == Caste::Scout)   return mix(col, Color{ 170, 90, 40, 255 },  ch == 'k' ? 0.0f : 0.25f);  // orangée
+    return col;
+}
+
+inline Texture2D& workerTexture(Caste c, int frame)
+{
+    static Texture2D tex[CASTE_COUNT][2]{};
+    return tex[(int)c][frame & 1];
 }
 
 // À appeler après InitWindow
 inline void loadWorkerTexture()
 {
-    for (int f = 0; f < 2; ++f)
-    {
-        std::vector<std::string> spr = workerSprite();
-        if (f == 1) spr[6] = "...k.k.k.k..";   // pattes dans l'autre position (marche)
-        Image img = GenImageColor((int)spr[0].size(), (int)spr.size(), BLANK);
-        for (int ry = 0; ry < (int)spr.size(); ++ry)
-            for (int rx = 0; rx < (int)spr[0].size(); ++rx)
-                if (spr[ry][rx] != '.') ImageDrawPixel(&img, rx, ry, spriteColor(spr[ry][rx]));
-        workerTexture(f) = LoadTextureFromImage(img);
-        UnloadImage(img);
-        SetTextureFilter(workerTexture(f), TEXTURE_FILTER_POINT);
-    }
+    for (int c = 0; c < CASTE_COUNT; ++c)
+        for (int f = 0; f < 2; ++f)
+        {
+            const std::vector<std::string>& spr = f == 0 ? casteSprite((Caste)c).a : casteSprite((Caste)c).b;
+            Image img = GenImageColor((int)spr[0].size(), (int)spr.size(), BLANK);
+            for (int ry = 0; ry < (int)spr.size(); ++ry)
+                for (int rx = 0; rx < (int)spr[0].size(); ++rx)
+                    if (spr[ry][rx] != '.') ImageDrawPixel(&img, rx, ry, casteColor((Caste)c, spr[ry][rx]));
+            Texture2D& t = workerTexture((Caste)c, f);
+            t = LoadTextureFromImage(img);
+            UnloadImage(img);
+            SetTextureFilter(t, TEXTURE_FILTER_POINT);
+        }
 }
 
 inline void unloadWorkerTexture()
 {
-    UnloadTexture(workerTexture(0));
-    UnloadTexture(workerTexture(1));
+    for (int c = 0; c < CASTE_COUNT; ++c)
+        for (int f = 0; f < 2; ++f) UnloadTexture(workerTexture((Caste)c, f));
+}
+
+// Vitesse selon la caste (pas par seconde)
+inline float casteSpeed(Caste c)
+{
+    switch (c)
+    {
+    case Caste::Scout:   return WORKER_SPEED * 1.35f;   // rapide
+    case Caste::Soldier: return WORKER_SPEED * 0.85f;   // lourd
+    default:             return WORKER_SPEED;
+    }
 }
 
 // ======================= Cellules =======================
@@ -597,11 +685,13 @@ inline void assignSites(std::vector<Worker>& workers, const DigPlan& plan)
     for (Worker& w : workers)
     {
         if (w.site != 0 || w.carrying) continue;   // une porteuse finit sa livraison
+        if (w.caste == Caste::Nurse) continue;     // la Nourrice ne creuse pas
         int best = 0, bestScore = INT_MIN;
         for (int s = 1; s < MAX_SITES; ++s)
         {
             if (plan.remaining[s] == 0) continue;
             int missing = plan.need(s) - assigned[s];                // manque d'ouvrières
+            if (missing <= 0) continue;                              // déjà assez de monde
             int score   = missing * 100000 + plan.remaining[s] / (assigned[s] + 1);
             if (score > bestScore) { bestScore = score; best = s; }
         }
@@ -616,11 +706,11 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
     // Chercher un front de taille depuis la position actuelle
     auto acquireJob = [&]() -> bool
     {
-        if (!plan.hasWork()) return false;   // aucun chantier : inutile de chercher
+        if (!plan.hasWork() || w.site == 0) return false;   // sans chantier attribué : pas de creusement
         // D'abord son propre chantier ; s'il est bloqué, aider ailleurs (sans changer d'affectation)
         bool found = w.site != 0
                   && findDigJob(world, w.x, w.y, w.targetX, w.targetY, w.path, plan, w, all, w.site);
-        if (!found && (w.site == 0 || plan.minFrontRank[w.site] == INT_MAX))
+        if (!found && plan.minFrontRank[w.site] == INT_MAX)   // son chantier est bloqué : aider ailleurs
             found = findDigJob(world, w.x, w.y, w.targetX, w.targetY, w.path, plan, w, all, 0);
         if (!found) return false;
         w.hasTarget = true;
@@ -631,6 +721,10 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
         w.digTimer  = 0.0f;
         return true;
     };
+
+    // Où déposer une récolte : le Grenier s'il y en a un, sinon le nid
+    const int dropX = colony.hasDepot ? colony.depotX : w.homeX;
+    const int dropY = colony.hasDepot ? colony.depotY : w.homeY;
 
     // Déjà au nid ? (sur le sol, près du point de repos)
     auto atHome = [&]() -> bool
@@ -695,6 +789,7 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
     auto startForaging = [&]() -> bool
     {
         if (w.forage != ForageState::None) return true;
+        if (colony.food + FOOD_PER_TRIP > colony.foodCap) return false;   // stock plein : inutile de récolter
         if (goToKnownFood()) return true;
         auto atSurface = [&](int x, int y) {
             return world.at(x, y).type == CellType::Sky && isStandable(world, x, y); };
@@ -714,14 +809,14 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
     {
         w.hasTarget = false;
         w.path.clear();
-        if (!acquireJob() && !plan.hasWork() && !startForaging()) goHome();
+        if (!acquireJob() && (w.site == 0 || !plan.hasWork()) && !startForaging()) goHome();
     }
 
     // Porteuse sans trajet (après une chute) : rentrer au nid avec sa portion
     if (w.carrying && w.forage == ForageState::None)
     {
         auto home = [&](int x, int y) {
-            return std::abs(x - w.homeX) <= 4 && std::abs(y - w.homeY) <= 1 && isStandable(world, x, y); };
+            return std::abs(x - dropX) <= 4 && std::abs(y - dropY) <= 1 && isStandable(world, x, y); };
         w.searchTimer -= dt;
         if (w.searchTimer <= 0.0f)
         {
@@ -734,7 +829,7 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
             {
                 // Nid trop loin pour la recherche : marcher vers lui, on réessaiera
                 w.canClimb = false;
-                w.o.fx = (w.homeX < w.x) ? -1 : 1;
+                w.o.fx = (dropX < w.x) ? -1 : 1;
                 w.backWall = false;
             }
         }
@@ -747,7 +842,8 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
         if (w.searchTimer <= 0.0f)
         {
             w.searchTimer = 0.5f;
-            if (!acquireJob() && !plan.hasWork() && !startForaging()) goHome();
+            if (w.caste == Caste::Nurse) { if (w.nurseEgg < 0) goHome(); }   // la Nourrice reste au nid
+            else if (!acquireJob() && (w.site == 0 || !plan.hasWork()) && !startForaging()) goHome();
         }
     }
 
@@ -777,7 +873,7 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
             w.hasTarget = false;
             w.path.clear();
             w.digTimer  = 0.0f;
-            if (!acquireJob() && !plan.hasWork() && !startForaging()) goHome();          // enchaîner, sinon rentrer
+            if (!acquireJob() && (w.site == 0 || !plan.hasWork()) && !startForaging()) goHome();          // enchaîner, sinon rentrer
         }
     }
 
@@ -821,7 +917,7 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
                 w.carrying    = true;
                 w.carriedType = f.type;
                 auto home = [&](int x, int y) {
-                    return std::abs(x - w.homeX) <= 4 && std::abs(y - w.homeY) <= 1 && isStandable(world, x, y); };
+                    return std::abs(x - dropX) <= 4 && std::abs(y - dropY) <= 1 && isStandable(world, x, y); };
                 if (bfsPath(world, w.x, w.y, 500, home, w.path))
                 {
                     w.forage   = ForageState::Returning;
@@ -831,7 +927,7 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
                 else
                 {
                     w.canClimb    = false;   // trop loin : elle marche vers le nid
-                    w.o.fx        = (w.homeX < w.x) ? -1 : 1;
+                    w.o.fx        = (dropX < w.x) ? -1 : 1;
                     w.searchTimer = 1.0f;
                 }
             }
@@ -855,7 +951,7 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
     }
 
     // --- Déplacement ---
-    w.progress += WORKER_SPEED * dt;
+    w.progress += casteSpeed(w.caste) * dt;
     while (w.progress >= 1.0f)
     {
         const int px0 = w.x, py0 = w.y;   // pour savoir si elle a bougé (pattes)
@@ -926,7 +1022,7 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
             }
             else                                             // au nid : déposer
             {
-                colony.food += FOOD_PER_TRIP;
+                colony.food = std::min(colony.foodCap, colony.food + FOOD_PER_TRIP);
                 w.carrying = false;
                 w.forage   = ForageState::None;
                 w.canClimb = false;
@@ -970,7 +1066,7 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
 
 inline void drawWorker(const Worker& w, int camX, int camY, float light)
 {
-    const Texture2D& tex = workerTexture(w.animStep / 2);   // alterne les pattes en marchant
+    const Texture2D& tex = workerTexture(w.caste, w.animStep / 2);   // alterne les pattes en marchant
 
     // Sens de la fourmi : f x g = +1 (comme le sprite) ou -1 (retourné)
     bool flip = w.backWall ? w.faceLeft : (w.o.fx * w.o.gy - w.o.fy * w.o.gx) < 0;
@@ -981,6 +1077,15 @@ inline void drawWorker(const Worker& w, int camX, int camY, float light)
 
     unsigned char l = (unsigned char)(std::max(light, 0.35f) * 255.0f);
     DrawTexturePro(tex, src, dst, origin, w.angle, Color{ l, l, l, 255 });
+
+    // Œuf porté par une Nourrice (devant la tête)
+    if (w.nurseCarrying)
+    {
+        int hx = w.x + 5 * w.o.fx - 2 * w.o.gx;
+        int hy = w.y + 5 * w.o.fy - 2 * w.o.gy;
+        unsigned char r = (unsigned char)(232 * l / 255), g = (unsigned char)(222 * l / 255), b = (unsigned char)(196 * l / 255);
+        DrawRectangle(hx - camX - 1, hy - camY, 2, 2, Color{ r, g, b, 255 });
+    }
 
     // Portion portée dans les mandibules (devant la tête)
     if (w.carrying)

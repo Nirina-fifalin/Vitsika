@@ -30,6 +30,8 @@ constexpr int   BASE_POPULATION = 5;     // places de départ (loge + Chambre ro
 constexpr int   POP_PER_BROOD   = 5;     // places ajoutées par Couvain terminé
 constexpr float LAY_RESERVE     = 20.0f; // réserve toujours gardée pour la Reine
 constexpr int   MAX_LAY_QUEUE   = 5;     // œufs commandés à l'avance au plus
+constexpr float BASE_FOOD_CAP   = 50.0f;  // stock sans Grenier (dans la chambre de la Reine)
+constexpr float GRANARY_CAP     = 150.0f; // stock ajouté par Grenier terminé
 
 // Ressources et connaissances partagées par toute la colonie
 struct Colony
@@ -43,6 +45,9 @@ struct Colony
 
     std::vector<Caste> layQueue;         // œufs commandés par le joueur, dans l'ordre
     int     popCap  = BASE_POPULATION;   // population maximale (selon les salles)
+    float   foodCap = BASE_FOOD_CAP;     // stock maximal de nourriture (selon les Greniers)
+    bool    hasDepot = false;            // un Grenier reçoit les récoltes
+    int     depotX = 0, depotY = 0;      // sol du Grenier où l'on dépose
 
     // Plus tard : eau, biomasse, capacité des greniers...
 };

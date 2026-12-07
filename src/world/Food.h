@@ -1,4 +1,5 @@
 #pragma once
+#include <cmath>
 #include "raylib.h"
 #include <algorithm>
 #include <cstdint>
@@ -106,4 +107,25 @@ inline void drawFood(const FoodSource& f, int camX, int camY, float light)
             DrawPixel(left + rx, top + ry, Color{ (unsigned char)(c.r * k), (unsigned char)(c.g * k),
                                                   (unsigned char)(c.b * k), 255 });
         }
+}
+
+// Tas de graines dans un Grenier : sa taille suit le remplissage (0..1)
+inline void drawGrainPile(int cx, int floorY, float fill, int camX, int camY, float light)
+{
+    if (fill <= 0.0f) return;
+    // Racine : un petit stock se voit déjà bien, un gros stock ne déborde pas
+    const int h = std::max(2, (int)std::lround(std::sqrt(fill) * 10.0f));   // 2 à 10 rangées
+    const float k = std::max(light, 0.35f);
+    for (int row = 0; row < h; ++row)
+    {
+        int half = (h - row) * 3 / 2;                           // un tas : large en bas, pointu en haut
+        for (int dx = -half; dx <= half; ++dx)
+        {
+            unsigned n = (unsigned)((cx + dx) * 73856093u ^ (floorY - row) * 19349663u);
+            bool dark = (n >> 7) % 4 == 0;                 // grain irrégulier
+            unsigned char r = dark ? 170 : 214, g = dark ? 135 : 180, b = dark ? 75 : 110;
+            DrawPixel(cx + dx - camX, floorY - row - camY,
+                      Color{ (unsigned char)(r * k), (unsigned char)(g * k), (unsigned char)(b * k), 255 });
+        }
+    }
 }

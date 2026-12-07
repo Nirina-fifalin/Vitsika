@@ -1,4 +1,5 @@
 #include "raylib.h"
+#include <cmath>
 #include <algorithm>
 #include <climits>
 #include <string>
@@ -16,6 +17,8 @@
 #include "entities/Colony.h"
 #include "entities/Worker.h"
 #include "entities/QueenMove.h"
+#include "entities/Brood.h"
+#include "entities/NurseAI.h"
 
 constexpr int MIN_ZOOM = 8;   // 1 pixel écran par cellule (vue stratégique)
 constexpr int MAX_ZOOM = 20;   // 6x6 pixels écran par cellule (très proche)
@@ -61,6 +64,9 @@ int main()
     std::vector<LightSource> lights = { { mushX, mushY - 3, 40.0f } };
 
     // --- La Reine, posée sur le sol de la loge, tournée vers le champignon ---
+    std::vector<Egg> eggs;
+    int nextEggId = 1;            // œufs pondus (pas encore éclos)
+    float layProgress = 0.0f;         // avancement de la ponte en cours
     bool layPanelOpen = false;        // fenêtre « Que doit pondre la Reine ? »
     QueenMove queenMove;             // déménagement vers la Chambre royale
     Colony colony;                   // réserves partagées (nourriture...)
@@ -286,7 +292,22 @@ int main()
         colony.popCap = BASE_POPULATION;
         for (const PlacedRoom& r : rooms)
             if (r.type == RoomType::Brood && r.built) colony.popCap += POP_PER_BROOD;
-        const int population = (int)workers.size();
+        const int population = (int)workers.size() + (int)eggs.size();   // le couvain compte
+
+        // --- Stock de nourriture : base + Greniers terminés ; le premier Grenier reçoit les récoltes ---
+        colony.foodCap  = BASE_FOOD_CAP;
+        colony.hasDepot = false;
+        for (const PlacedRoom& r : rooms)
+            if (r.type == RoomType::Granary && r.built)
+            {
+                colony.foodCap += GRANARY_CAP;
+                if (!colony.hasDepot)
+                {
+                    const RoomTemplate& gt = templateOf(r.type);
+                    colony.hasDepot = true;
+                    roomFloor(world, r, r.originX + gt.width() / 2, colony.depotX, colony.depotY);
+                }
+            }
 
         // --- Fenêtre de ponte : le joueur choisit quoi pondre (touche P ou bouton) ---
         Rectangle layOpenButton{ 10.0f, 230.0f, 160.0f, 30.0f };
@@ -325,7 +346,49 @@ int main()
         else if (colony.food < LAY_RESERVE + casteInfo(colony.layQueue.front()).cost)
                                                               layState = TextFormat("Pause : il faut %d de nourriture",
                                                                   (int)(LAY_RESERVE + casteInfo(colony.layQueue.front()).cost));
-        else { canLay = true; layState = TextFormat("Prochain oeuf : %s", casteInfo(colony.layQueue.front()).name); }
+        else { canLay = true; layState = TextFormat("Ponte en cours : %s  (%d s)", casteInfo(colony.layQueue.front()).name,
+                                                    (int)std::ceil(LAY_TIME - layProgress)); }
+
+        // --- Ponte : la Reine pond le premier œuf de la file ---
+        if (canLay && !queenMove.active)
+        {
+            layProgress += dt;
+            if (layProgress >= LAY_TIME)
+            {
+                layProgress = 0.0f;
+                Caste c = colony.layQueue.front();
+                colony.layQueue.erase(colony.layQueue.begin());
+                colony.food -= casteInfo(c).cost;
+                // Les œufs s'empilent derrière la Reine, à un endroit fixe de sa chambre
+                int baseX = queenMove.done ? queenMove.destX - 18 : startX - 16;
+                int baseY = queenMove.done ? queenMove.destY : mushY;
+                int i = 0;
+                for (const Egg& e : eggs) i += !e.inBrood && !e.held;   // la pile près de la Reine
+                eggs.push_back({ baseX + (i % 6) * 3, baseY - (i / 6) * 2, c, 0.0f });
+                eggs.back().id = nextEggId++;
+            }
+        }
+        else if (colony.layQueue.empty()) layProgress = 0.0f;   // file vidée : on repart de zéro
+        // --- Nourrices : porter les œufs au Couvain ---
+        updateNurses(workers, eggs, rooms, world, dt);
+        bool hasBroodRoom = false;
+        for (const PlacedRoom& r : rooms) hasBroodRoom |= r.type == RoomType::Brood && r.built;
+        int nurseCount = 0;
+        for (const Worker& w : workers) nurseCount += w.caste == Caste::Nurse;
+        const bool needBrood = hasBroodRoom && nurseCount > 0;   // sinon, le couvain grandit sur place
+        updateBrood(eggs, colony, dt, needBrood);
+
+        // --- Éclosion : la nymphe devient une fourmi ---
+        for (size_t i = 0; i < eggs.size(); )
+        {
+            if (stageOf(eggs[i].age) != BroodStage::Hatched) { ++i; continue; }
+            Worker w = makeWorker(eggs[i].x, eggs[i].y, GetRandomValue(0, 1) ? 1 : -1, 3.0f);
+            w.caste = eggs[i].caste;
+            w.homeX = queenMove.done ? queenMove.destX : startX;
+            w.homeY = queenMove.done ? queenMove.destY : mushY;
+            workers.push_back(w);
+            eggs.erase(eggs.begin() + i);
+        }
 
         // --- La Reine en route ---
         if (updateQueenMove(queenMove, queen, world, dt))
@@ -386,6 +449,19 @@ int main()
         else
             drawQueen(queen, (int)camX, (int)camY,
                 terrain.lightAt((int)queen.x, (int)queen.y - 4));
+        {   // Réserves visibles : un tas de graines par Grenier, selon le remplissage
+            for (const PlacedRoom& r : rooms)
+            {
+                if (r.type != RoomType::Granary || !r.built) continue;
+                const RoomTemplate& gt = templateOf(r.type);
+                int gx, gy;   // sur le sol de la salle, à côté du point de dépôt
+                if (!roomFloor(world, r, r.originX + gt.width() / 2 + 8, gx, gy)) continue;
+                float fill = std::min(1.0f, colony.food / colony.foodCap);   // tout le stock est au Grenier
+                drawGrainPile(gx, gy, fill, (int)camX, (int)camY, terrain.lightAt(gx, gy - 2));
+            }
+        }
+        for (const Egg& e : eggs)   // le couvain, devant la Reine
+            drawEgg(e, (int)camX, (int)camY, terrain.lightAt(e.x, e.y - 1));
 
         // Ouvrières : lumière mesurée au milieu du corps (3 cellules au-dessus des pattes)
         for (const Worker& w : workers)
@@ -467,13 +543,29 @@ int main()
             for (const Worker& w : workers) if (w.site == 0) ++idle;
             int foragers = 0;
             for (const Worker& w : workers) if (w.forage != ForageState::None || w.carrying) ++foragers;
-            std::string line = TextFormat("Ouvrieres : %d  (libres : %d, a la recolte : %d)", (int)workers.size(), idle, foragers);
+            int byCaste[CASTE_COUNT] = {};
+            for (const Worker& w : workers) ++byCaste[(int)w.caste];
+            std::string line = TextFormat("Fourmis : %d  [O:%d N:%d E:%d S:%d]  (libres : %d, a la recolte : %d)",
+                                          (int)workers.size(), byCaste[0], byCaste[1], byCaste[2], byCaste[3], idle, foragers);
             for (int s = 1; s < MAX_SITES; ++s)
             {
                 if (plan.remaining[s] == 0) continue;
                 int n = 0;
                 for (const Worker& w : workers) if (w.site == s) ++n;
                 line += TextFormat("   | Chantier %d : %d/%d", s, n, plan.need(s));
+            }
+            int nE = 0, nL = 0, nN = 0;
+            for (const Egg& e : eggs)
+            {
+                BroodStage st = stageOf(e.age);
+                nE += st == BroodStage::Egg;  nL += st == BroodStage::Larva;  nN += st == BroodStage::Nymph;
+            }
+            if (!eggs.empty())
+            {
+                line += TextFormat("   | Couvain : %d oeufs, %d larves, %d nymphes", nE, nL, nN);
+                int waiting = 0;
+                for (const Egg& e : eggs) waiting += !e.inBrood;
+                if (needBrood && waiting > 0) line += TextFormat(" (%d a porter)", waiting);
             }
             DrawText(line.c_str(), 10, GetScreenHeight() - 30, 20, WHITE);
         }
@@ -482,7 +574,10 @@ int main()
 
         {   // Ressources et état de la Reine
             const int x0 = 10, y0 = 60;
-            DrawText(TextFormat("Nourriture : %d", (int)colony.food), x0, y0, 20, Color{ 240, 200, 120, 255 });
+            bool full = colony.food + FOOD_PER_TRIP > colony.foodCap;
+            DrawText(TextFormat("Nourriture : %d / %d%s", (int)colony.food, (int)colony.foodCap,
+                                full ? "  (stock plein : construisez un Grenier)" : ""),
+                     x0, y0, 20, full ? Color{ 255, 150, 120, 255 } : Color{ 240, 200, 120, 255 });
 
             float ratio = queen.health / queen.maxHealth;
             Color bar = ratio > 0.6f ? Color{ 110, 210, 110, 255 }
