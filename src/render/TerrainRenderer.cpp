@@ -48,7 +48,7 @@ namespace
         Color base;
         switch (c.type)
         {
-        case CellType::Sky:       base = Color{ 120, 180, 220, 255 }; break;
+        case CellType::Sky:       return BLANK;   // transparent : on voit le décor (ciel, herbes) derrière
         case CellType::TunnelAir: base = Color{ 40,  28,  20, 255 }; break;
         case CellType::Cave:      base = Color{ 30,  30,  38, 255 }; break;
         case CellType::TopSoil:   base = Color{ 92,  64,  40, 255 }; break;

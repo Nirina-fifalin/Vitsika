@@ -11,6 +11,7 @@
 #include "world/DigPlan.h"
 #include "world/Food.h"
 #include "render/TerrainRenderer.h"
+#include "render/Background.h"
 #include "entities/Queen.h"
 #include "entities/Colony.h"
 #include "entities/Worker.h"
@@ -32,6 +33,15 @@ int main()
     WorldGrid world(3600, 1800);
     generateWorld(world, 1337);
     std::vector<FoodSource> foods = generateFood(world, 1337);   // graines et fruits en surface
+
+    // Hauteur du sol de chaque colonne (pour poser les herbes du décor)
+    std::vector<int> surfaceHeights(world.width());
+    for (int x = 0; x < world.width(); ++x)
+    {
+        int y = 0;
+        while (y < world.height() && world.at(x, y).type == CellType::Sky) ++y;
+        surfaceHeights[x] = y;
+    }
 
     // --- Loge de fondation : milieu de la carte, 160 cellules sous la surface ---
     int startX = world.width() / 2;
@@ -314,6 +324,7 @@ int main()
         // --- Dessin dans le canvas (taille = vue) ---
         BeginTextureMode(canvas);
         ClearBackground(BLACK);
+        drawBackground((int)camX, (int)camY, viewW, viewH, surfaceHeights, colony.time);   // ciel + herbes
         terrain.draw((int)camX, (int)camY, viewW, viewH);          // 1. le terrain
         terrain.drawDarkness((int)camX, (int)camY, viewW, viewH);  // 2. l'obscurité par-dessus
 
