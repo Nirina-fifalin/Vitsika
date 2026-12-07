@@ -119,6 +119,8 @@ namespace
     constexpr int   LIGHT_FADE = 30;    // épaisseur de la pénombre sous la surface (cellules)
     constexpr int   LIGHT_STEPS = 5;     // nombre de paliers de lumière
     constexpr unsigned char PLAN_MAX_DARK = 140; // les plans restent un peu visibles
+    constexpr unsigned char NEST_MAX_DARK = 170; // galeries creusées par la colonie : pénombre
+    constexpr unsigned char WALL_MAX_DARK = 200; // leurs parois : un peu plus sombres
 
     // Première cellule non-ciel de la colonne x = la surface
     int surfaceAt(const WorldGrid& world, int x)
@@ -145,6 +147,20 @@ namespace
 
         unsigned char alpha = (unsigned char)((1.0f - light) * 255.0f);
         if (world.at(x, y).digOrder != 0) alpha = std::min(alpha, PLAN_MAX_DARK);
+
+        // La colonie connaît son propre réseau : galeries et parois restent lisibles
+        const Cell& c = world.at(x, y);
+        if (c.type == CellType::TunnelAir)
+        {
+            alpha = std::min(alpha, NEST_MAX_DARK);
+        }
+        else if (isSolid(c.type))
+        {
+            auto tunnel = [&](int nx, int ny) {
+                return world.inBounds(nx, ny) && world.at(nx, ny).type == CellType::TunnelAir; };
+            if (tunnel(x + 1, y) || tunnel(x - 1, y) || tunnel(x, y + 1) || tunnel(x, y - 1))
+                alpha = std::min(alpha, WALL_MAX_DARK);
+        }
 
         // Teinte bleu-vert seulement si la lueur domine ET éclaire vraiment (corrige l'anneau)
         if (light > 0.0f && glow > sky) return Color{ 0, 28, 40, alpha };

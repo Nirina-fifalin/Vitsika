@@ -14,6 +14,7 @@
 #include "entities/Queen.h"
 #include "entities/Colony.h"
 #include "entities/Worker.h"
+#include "entities/QueenMove.h"
 
 constexpr int MIN_ZOOM = 8;   // 1 pixel écran par cellule (vue stratégique)
 constexpr int MAX_ZOOM = 20;   // 6x6 pixels écran par cellule (très proche)
@@ -25,6 +26,7 @@ int main()
     SetWindowMinSize(480, 270);
     ToggleBorderlessWindowed(); // démarrage en plein écran (F11 pour revenir en fenêtre)
     loadWorkerTexture();   // les textures se créent après InitWindow
+    loadQueenTexture();
 
     // --- Monde ---
     WorldGrid world(3600, 1800);
@@ -49,6 +51,7 @@ int main()
     std::vector<LightSource> lights = { { mushX, mushY - 3, 40.0f } };
 
     // --- La Reine, posée sur le sol de la loge, tournée vers le champignon ---
+    QueenMove queenMove;             // déménagement vers la Chambre royale
     Colony colony;                   // réserves partagées (nourriture...)
     Queen queen;
     queen.x = (float)(startX - 4);
@@ -238,8 +241,44 @@ int main()
             lastRoom = -1;
         }
 
+        // --- Salles terminées ---
+        const PlacedRoom* royal = nullptr;   // Chambre royale terminée (s'il y en a une)
+        for (PlacedRoom& r : rooms)
+        {
+            if (!r.built && r.site != 0 && plan.remaining[r.site] == 0) r.built = true;
+            if (r.type == RoomType::RoyalChamber && r.built) royal = &r;
+        }
+
+        // --- Bouton « Déménager la Reine » (dessiné plus bas, dans l'interface) ---
+        Rectangle moveButton{ 10.0f, 150.0f, 340.0f, 40.0f };
+        bool showMoveButton = royal != nullptr && !queenMove.active && !queenMove.done;
+        bool canMove        = showMoveButton && !queen.lying;
+        bool uiClicked      = false;
+        if (showMoveButton && CheckCollisionPointRec(mouse, moveButton) && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
+        {
+            uiClicked = true;   // le clic est pour l'interface, pas pour poser une salle
+            if (canMove)
+            {
+                const RoomTemplate& rt = templateOf(RoomType::RoyalChamber);
+                int destX = royal->originX + rt.width() / 2;
+                int destY = royal->originY + rt.height() - 1;   // sol de la chambre
+                startQueenMove(queenMove, queen, world, destX, destY);
+            }
+        }
+
+        // --- La Reine en route ---
+        if (updateQueenMove(queenMove, queen, world, dt))
+        {
+            // Arrivée : un champignon pousse dans la nouvelle chambre, et le nid s'y installe
+            lights.push_back({ queenMove.destX + 12, queenMove.destY - 3, 40.0f });
+            terrain.setLights(lights);
+            terrain.rebuildRegion(world, queenMove.destX - 60, queenMove.destY - 60,
+                                         queenMove.destX + 60, queenMove.destY + 20);
+            for (Worker& w : workers) { w.homeX = queenMove.destX; w.homeY = queenMove.destY; }
+        }
+
         // --- Pose de la salle + couloir au clic gauche ---
-        if (selectedRoom >= 0 && placementOk && !pathPending && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
+        if (selectedRoom >= 0 && placementOk && !pathPending && !uiClicked && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
         {
             const RoomTemplate& room = roomTemplates()[selectedRoom];
             int site = plan.newSiteId();    // chaque bâtiment = un chantier
@@ -247,6 +286,7 @@ int main()
             markCorridor(world, previewPath, (uint8_t)site);
             plan.recompute(world);          // nouvel ordre de creusement
             rooms.push_back({ room.type, originCellX, originCellY });
+            rooms.back().site = site;
             // Rectangle englobant la salle et son couloir, élargi de 2 cellules
             int minX = originCellX - 2;
             int minY = originCellY - 2;
@@ -278,8 +318,12 @@ int main()
                 drawFood(f, (int)camX, (int)camY, terrain.lightAt(f.x, f.y - 1));
 
         // Reine : après l'obscurité, avec la lumière de l'endroit où elle se trouve
-        drawQueen(queen, (int)camX, (int)camY,
-            terrain.lightAt((int)queen.x, (int)queen.y - 4));
+        if (queenMove.active)   // en marche : sprite debout, incliné selon la surface
+            drawQueenMoving(queenMove, (int)camX, (int)camY,
+                terrain.lightAt((int)queen.x, (int)queen.y - 4));
+        else
+            drawQueen(queen, (int)camX, (int)camY,
+                terrain.lightAt((int)queen.x, (int)queen.y - 4));
 
         // Ouvrières : lumière mesurée au milieu du corps (3 cellules au-dessus des pattes)
         for (const Worker& w : workers)
@@ -300,10 +344,11 @@ int main()
             DrawRectangle(bx - 1, by - 1, 3, 3, sc);
         }
 
-        // Champignon luminescent (dessiné après l'obscurité pour briller dans le noir)
+        // Champignons luminescents (un par source de lumière, dessinés après l'obscurité)
+        for (const LightSource& l : lights)
         {
-            int px = mushX - (int)camX;
-            int py = mushY - (int)camY;
+            int px = l.x - (int)camX;
+            int py = l.y + 3 - (int)camY;   // la lumière est 3 cellules au-dessus du pied
             Color stem = Color{ 150, 210, 220, 255 };
             Color cap = Color{ 80, 225, 255, 255 };
             DrawRectangle(px, py - 3, 1, 3, stem);   // pied
@@ -394,6 +439,20 @@ int main()
             DrawText(state, x0, y0 + 54, 20, queen.health <= 0.0f ? RED : Color{ 220, 220, 220, 255 });
         }
 
+        if (showMoveButton)
+        {
+            bool hover = CheckCollisionPointRec(mouse, moveButton);
+            Color bg = !canMove ? Color{ 70, 70, 70, 220 }
+                     : hover    ? Color{ 90, 150, 90, 240 }
+                     :            Color{ 60, 110, 60, 230 };
+            DrawRectangleRec(moveButton, bg);
+            DrawRectangleLinesEx(moveButton, 2, Color{ 230, 230, 230, 200 });
+            DrawText(canMove ? "Demenager la Reine" : "La Reine doit etre en forme",
+                     (int)moveButton.x + 12, (int)moveButton.y + 10, 20, WHITE);
+        }
+        if (queenMove.active)
+            DrawText("La Reine demenage...", 10, 160, 20, Color{ 240, 220, 150, 255 });
+
         DrawFPS(GetScreenWidth() - 90, 8);
         EndDrawing();
     }
@@ -401,6 +460,7 @@ int main()
     terrain.unload();
     UnloadRenderTexture(canvas);
     unloadWorkerTexture();
+    unloadQueenTexture();
     CloseWindow();
     return 0;
 }

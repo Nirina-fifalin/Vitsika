@@ -5,6 +5,7 @@
 #include <climits>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <queue>
 #include <string>
 #include <utility>
@@ -51,6 +52,11 @@ struct Worker
     std::vector<int> path;        // chemin à suivre (index de cellules)
     size_t pathPos = 0;       // prochaine étape du chemin
     float  digTimer = 0.0f;    // temps passé à creuser la cellule actuelle
+    bool   backWall  = false;  // en trajet : orientée selon son déplacement (et la paroi de fond)
+    bool   faceLeft  = false;  // sur la paroi de fond : tournée vers la gauche ?
+    float  moveAngle = 0.0f;   // sur la paroi de fond : angle du déplacement
+    float  mvx = 1.0f, mvy = 0.0f;   // direction de déplacement lissée (trajets)
+    int    flipCooldown = 0;     // pas avant de pouvoir se retourner à nouveau
 
     // Retour au nid (quand il n'y a plus de travail)
     int    homeX = 0;                 // point de repos dans le nid (sol de la loge)
@@ -159,6 +165,98 @@ inline bool isWalkable(const WorldGrid& world, int x, int y)
         || !isOpenCell(world, x, y - 1);
 }
 
+// Galerie étroite : un mur à moins de r cellules, dans l'une des 4 directions
+inline bool wallWithin(const WorldGrid& world, int x, int y, int r)
+{
+    const int dx[4] = { 1, -1, 0,  0 };
+    const int dy[4] = { 0,  0, 1, -1 };
+    for (int d = 0; d < 4; ++d)
+        for (int k = 1; k <= r; ++k)
+            if (!isOpenCell(world, x + dx[d] * k, y + dy[d] * k)) return true;
+    return false;
+}
+
+constexpr int NARROW_TUNNEL = 4;   // une galerie de 7 cellules : le centre est à 4 du mur
+
+// Praticable pour un trajet : une surface, OU l'intérieur d'une galerie étroite
+// (l'ouvrière passe d'un côté à l'autre en s'accrochant à la paroi de fond,
+// au lieu de faire tout le tour par les bords)
+inline bool isPassable(const WorldGrid& world, int x, int y)
+{
+    if (isWalkable(world, x, y)) return true;
+    return isTunnelCell(world, x, y) && wallWithin(world, x, y, NARROW_TUNNEL);
+}
+
+// ---------- Coût d'un pas selon la surface ----------
+// Les ouvrières préfèrent marcher au sol ; elles ne coupent par le milieu d'une
+// galerie (paroi de fond) que si ça évite un vrai détour.
+constexpr float COST_FLOOR    = 1.0f;   // sol
+constexpr float COST_WALL     = 1.5f;   // escalade d'un mur
+constexpr float COST_BACKWALL = 3.0f;   // milieu de galerie, sur la paroi de fond
+constexpr float COST_CEILING  = 4.0f;   // plafond
+
+inline float stepCost(const WorldGrid& world, int x, int y)
+{
+    if (!isOpenCell(world, x, y + 1)) return COST_FLOOR;
+    if (!isOpenCell(world, x - 1, y) || !isOpenCell(world, x + 1, y)) return COST_WALL;
+    if (!isOpenCell(world, x, y - 1)) return COST_CEILING;
+    return COST_BACKWALL;
+}
+
+// Lisse un chemin : remplace les zigzags par des lignes droites (Bresenham),
+// seulement si la ligne droite ne coûte pas plus cher que le chemin d'origine
+// (sinon on couperait par le milieu des galeries, ce qu'on veut éviter)
+inline void smoothPath(const WorldGrid& world, int sx, int sy, std::vector<int>& path)
+{
+    if (path.size() < 3) return;
+    const int W = world.width();
+    std::vector<std::pair<int, int>> pts;
+    pts.push_back({ sx, sy });
+    for (int idx : path) pts.push_back({ idx % W, idx / W });
+
+    // Coût cumulé le long du chemin d'origine
+    std::vector<float> acc(pts.size(), 0.0f);
+    for (size_t k = 1; k < pts.size(); ++k)
+    {
+        bool diag = pts[k].first != pts[k - 1].first && pts[k].second != pts[k - 1].second;
+        acc[k] = acc[k - 1] + stepCost(world, pts[k].first, pts[k].second) * (diag ? 1.41f : 1.0f);
+    }
+
+    // Ligne droite de a vers b : praticable ? coût ? (out : cellules traversées)
+    auto line = [&](std::pair<int, int> a, std::pair<int, int> b, std::vector<int>* out, float& cost) -> bool
+    {
+        int x = a.first, y = a.second;
+        int dx = std::abs(b.first - x), dy = -std::abs(b.second - y);
+        int stx = x < b.first ? 1 : -1, sty = y < b.second ? 1 : -1;
+        int err = dx + dy;
+        cost = 0.0f;
+        while (x != b.first || y != b.second)
+        {
+            int e2 = 2 * err;
+            bool mx = false, my = false;
+            if (e2 >= dy) { err += dy; x += stx; mx = true; }
+            if (e2 <= dx) { err += dx; y += sty; my = true; }
+            if (!out && !isPassable(world, x, y)) return false;
+            cost += stepCost(world, x, y) * ((mx && my) ? 1.41f : 1.0f);
+            if (out) out->push_back(y * W + x);
+        }
+        return true;
+    };
+
+    std::vector<int> result;
+    size_t i = 0;
+    float c = 0.0f;
+    while (i + 1 < pts.size())
+    {
+        size_t best = i + 1;                                    // au pire : le point suivant
+        for (size_t j = std::min(pts.size() - 1, i + 30); j > i + 1; --j)
+            if (line(pts[i], pts[j], nullptr, c) && c <= acc[j] - acc[i] + 0.01f) { best = j; break; }
+        line(pts[i], pts[best], &result, c);
+        i = best;
+    }
+    path = result;
+}
+
 // ======================= Promenade (sans tâche) =======================
 
 inline void stepWorker(Worker& w, const WorldGrid& world)
@@ -224,8 +322,69 @@ inline void stepWorker(Worker& w, const WorldGrid& world)
 
 // ======================= Recherche de travail + chemin =======================
 
-// Parcours en largeur sur les cellules praticables depuis (sx, sy).
-// S'arrête à la première cellule d'où un front de taille est à portée de mandibules.
+// ---------- Recherche de chemin pondérée (Dijkstra) ----------
+// Renvoie le chemin le moins coûteux vers la première cellule qui satisfait
+// isGoal(x, y). Coût d'un pas = stepCost (sol < mur < paroi de fond < plafond).
+// allowCeiling = false : sol et murs seulement (la Reine).
+template <class Goal>
+inline bool bfsPath(const WorldGrid& world, int sx, int sy, int R, Goal isGoal, std::vector<int>& path,
+                    bool allowCeiling = true)
+{
+    const int S = 2 * R + 1;
+    std::vector<float> dist(S * S, 1e30f);
+    std::vector<int>   parent(S * S, -2);   // -2 = pas encore vue, -1 = départ
+    using Node = std::pair<float, int>;
+    std::priority_queue<Node, std::vector<Node>, std::greater<Node>> open;
+
+    const int start = R * S + R;
+    dist[start]   = 0.0f;
+    parent[start] = -1;
+    open.push({ 0.0f, start });
+
+    const int dx[8] = { 1, -1, 0,  0, 1,  1, -1, -1 };
+    const int dy[8] = { 0,  0, 1, -1, 1, -1,  1, -1 };
+
+    while (!open.empty())
+    {
+        auto [d, li] = open.top();
+        open.pop();
+        if (d > dist[li]) continue;
+        int x = sx + (li % S) - R;
+        int y = sy + (li / S) - R;
+
+        if (isGoal(x, y))
+        {
+            path.clear();
+            for (int c = li; parent[c] != -1; c = parent[c])
+                path.push_back((sy + (c / S) - R) * world.width() + (sx + (c % S) - R));
+            std::reverse(path.begin(), path.end());
+            if (allowCeiling) smoothPath(world, sx, sy, path);   // la Reine garde ses surfaces
+            return true;
+        }
+
+        for (int i = 0; i < 8; ++i)
+        {
+            int nlx = (li % S) + dx[i];
+            int nly = (li / S) + dy[i];
+            if (nlx < 0 || nly < 0 || nlx >= S || nly >= S) continue;
+            int wx = sx + nlx - R, wy = sy + nly - R;
+            if (allowCeiling ? !isPassable(world, wx, wy) : !isWalkable(world, wx, wy)) continue;
+            if (!allowCeiling && isOpenCell(world, wx, wy + 1)
+                && isOpenCell(world, wx - 1, wy) && isOpenCell(world, wx + 1, wy)) continue;   // plafond
+            float nd  = d + stepCost(world, wx, wy) * (i >= 4 ? 1.41f : 1.0f);
+            int   nli = nly * S + nlx;
+            if (nd < dist[nli])
+            {
+                dist[nli]   = nd;
+                parent[nli] = li;
+                open.push({ nd, nli });
+            }
+        }
+    }
+    return false;
+}
+
+// Cherche le front de taille le moins coûteux à atteindre (à portée de mandibules).
 // Remplit (tx, ty) = cellule à creuser, et path = chemin jusqu'à la place de travail.
 inline bool findDigJob(const WorldGrid& world, int sx, int sy,
     int& tx, int& ty, std::vector<int>& path,
@@ -248,163 +407,35 @@ inline bool findDigJob(const WorldGrid& world, int sx, int sy,
         return true;
     };
 
-    const int R = 200;               // rayon de recherche
-    const int S = 2 * R + 1;
-    std::vector<int> parent(S * S, -2);   // -2 = pas encore vue, -1 = départ
-
-    const int start = R * S + R;
-    parent[start] = -1;
-    std::queue<int> q;
-    q.push(start);
-
-    const int dx[8] = { 1, -1, 0,  0, 1,  1, -1, -1 };
-    const int dy[8] = { 0,  0, 1, -1, 1, -1,  1, -1 };
-
-    while (!q.empty())
+    // Arrivée : une cellule d'où un front acceptable est à portée
+    auto reach = [&](int x, int y) -> bool
     {
-        int li = q.front();
-        q.pop();
-        int x = sx + (li % S) - R;
-        int y = sy + (li / S) - R;
-
-        // Un front de taille à portée depuis cette cellule ?
         for (int oy = -DIG_REACH; oy <= DIG_REACH; ++oy)
             for (int ox = -DIG_REACH; ox <= DIG_REACH; ++ox)
-                if (acceptable(x + ox, y + oy))
-                {
-                    tx = x + ox;
-                    ty = y + oy;
-
-                    // Reconstruire le chemin (sans la cellule de départ)
-                    path.clear();
-                    for (int c = li; parent[c] != -1; c = parent[c])
-                    {
-                        int cx = sx + (c % S) - R;
-                        int cy = sy + (c / S) - R;
-                        path.push_back(cy * world.width() + cx);
-                    }
-                    std::reverse(path.begin(), path.end());
-                    return true;
-                }
-
-        // Explorer les voisines praticables
-        for (int i = 0; i < 8; ++i)
-        {
-            int nlx = (li % S) + dx[i];
-            int nly = (li / S) + dy[i];
-            if (nlx < 0 || nly < 0 || nlx >= S || nly >= S) continue;
-            int nli = nly * S + nlx;
-            if (parent[nli] != -2) continue;
-            if (!isWalkable(world, sx + nlx - R, sy + nly - R)) continue;
-            parent[nli] = li;
-            q.push(nli);
-        }
-    }
-    return false;   // aucun travail accessible
+                if (acceptable(x + ox, y + oy)) { tx = x + ox; ty = y + oy; return true; }
+        return false;
+    };
+    return bfsPath(world, sx, sy, 200, reach, path);
 }
 
-// Avance d'une cellule sur le chemin, et recalcule la surface d'appui
-// Parcours en largeur sur les cellules praticables jusqu'au nid :
-// une cellule de sol à moins de 4 cellules du point de repos (homeX, homeY)
+// Chemin jusqu'au nid : une cellule de sol à moins de 4 cellules du point de repos
 inline bool findHomePath(const WorldGrid& world, int sx, int sy,
                          int homeX, int homeY, std::vector<int>& path)
 {
-    const int R = 300;                    // le nid peut être loin (surface)
-    const int S = 2 * R + 1;
-    std::vector<int> parent(S * S, -2);   // -2 = pas encore vue, -1 = départ
-
-    const int start = R * S + R;
-    parent[start] = -1;
-    std::queue<int> q;
-    q.push(start);
-
-    const int dx[8] = { 1, -1, 0,  0, 1,  1, -1, -1 };
-    const int dy[8] = { 0,  0, 1, -1, 1, -1,  1, -1 };
-
-    while (!q.empty())
-    {
-        int li = q.front();
-        q.pop();
-        int x = sx + (li % S) - R;
-        int y = sy + (li / S) - R;
-
-        // Arrivée : du sol, près du point de repos
-        if (std::abs(x - homeX) <= 4 && std::abs(y - homeY) <= 1 && isStandable(world, x, y))
-        {
-            path.clear();
-            for (int c = li; parent[c] != -1; c = parent[c])
-            {
-                int cx = sx + (c % S) - R;
-                int cy = sy + (c / S) - R;
-                path.push_back(cy * world.width() + cx);
-            }
-            std::reverse(path.begin(), path.end());
-            return true;
-        }
-
-        for (int i = 0; i < 8; ++i)
-        {
-            int nlx = (li % S) + dx[i];
-            int nly = (li / S) + dy[i];
-            if (nlx < 0 || nly < 0 || nlx >= S || nly >= S) continue;
-            int nli = nly * S + nlx;
-            if (parent[nli] != -2) continue;
-            if (!isWalkable(world, sx + nlx - R, sy + nly - R)) continue;
-            parent[nli] = li;
-            q.push(nli);
-        }
-    }
-    return false;
-}
-
-// Parcours en largeur générique sur les cellules praticables :
-// renvoie le chemin vers la première cellule qui satisfait isGoal(x, y)
-template <class Goal>
-inline bool bfsPath(const WorldGrid& world, int sx, int sy, int R, Goal isGoal, std::vector<int>& path)
-{
-    const int S = 2 * R + 1;
-    std::vector<int> parent(S * S, -2);   // -2 = pas encore vue, -1 = départ
-    const int start = R * S + R;
-    parent[start] = -1;
-    std::queue<int> q;
-    q.push(start);
-
-    const int dx[8] = { 1, -1, 0,  0, 1,  1, -1, -1 };
-    const int dy[8] = { 0,  0, 1, -1, 1, -1,  1, -1 };
-
-    while (!q.empty())
-    {
-        int li = q.front();
-        q.pop();
-        int x = sx + (li % S) - R;
-        int y = sy + (li / S) - R;
-
-        if (isGoal(x, y))
-        {
-            path.clear();
-            for (int c = li; parent[c] != -1; c = parent[c])
-                path.push_back((sy + (c / S) - R) * world.width() + (sx + (c % S) - R));
-            std::reverse(path.begin(), path.end());
-            return true;
-        }
-
-        for (int i = 0; i < 8; ++i)
-        {
-            int nlx = (li % S) + dx[i];
-            int nly = (li / S) + dy[i];
-            if (nlx < 0 || nly < 0 || nlx >= S || nly >= S) continue;
-            int nli = nly * S + nlx;
-            if (parent[nli] != -2) continue;
-            if (!isWalkable(world, sx + nlx - R, sy + nly - R)) continue;
-            parent[nli] = li;
-            q.push(nli);
-        }
-    }
-    return false;
+    auto home = [&](int x, int y) {
+        return std::abs(x - homeX) <= 4 && std::abs(y - homeY) <= 1 && isStandable(world, x, y); };
+    return bfsPath(world, sx, sy, 300, home, path);
 }
 
 inline void followPathStep(Worker& w, const WorldGrid& world)
 {
+    // Début de trajet : on part du sens actuellement affiché (pas de retournement brutal)
+    if (!w.backWall)
+    {
+        w.faceLeft = (w.o.fx * w.o.gy - w.o.fy * w.o.gx) < 0;
+        w.mvx = (float)w.o.fx;
+        w.mvy = (float)w.o.fy;
+    }
     int idx = w.path[w.pathPos++];
     int nx = idx % world.width();
     int ny = idx / world.width();
@@ -436,6 +467,42 @@ inline void followPathStep(Worker& w, const WorldGrid& world)
         o.gx = 0;  o.gy = -1;
         o.fx = sign(dx, o.fx != 0 ? o.fx : 1);  o.fy = 0;
     }
+
+    // Orientation pendant un trajet : selon la direction du déplacement, LISSÉE sur
+    // les derniers pas (les lignes en escalier ne font plus trembler le sprite),
+    // avec les pattes tournées vers la terre la plus proche (sol, mur ou plafond).
+    w.backWall = true;
+    w.mvx = 0.7f * w.mvx + 0.3f * (float)dx;
+    w.mvy = 0.7f * w.mvy + 0.3f * (float)dy;
+
+    float sx = 0.0f, sy = 0.0f;                     // direction de la terre autour
+    for (int oy = -3; oy <= 3; ++oy)
+        for (int ox = -3; ox <= 3; ++ox)
+            if (ox * ox + oy * oy <= 9 && !isOpenCell(world, w.x + ox, w.y + oy))
+            { sx += (float)ox; sy += (float)oy; }
+
+    // Pattes du sprite : à droite du déplacement (normal) ou à gauche (retourné)
+    float feetNormal  = -w.mvy * sx + w.mvx * sy;
+    float feetFlipped =  w.mvy * sx - w.mvx * sy;
+    // Se retourner seulement si c'est net (marge de 25 %), et pas plus d'une fois tous les 8 pas
+    if (w.flipCooldown > 0) --w.flipCooldown;
+    bool wantLeft = w.faceLeft;
+    float margin = 0.25f * (std::fabs(feetNormal) + std::fabs(feetFlipped)) + 0.5f;
+    if (sx != 0.0f || sy != 0.0f)
+    {
+        if (feetFlipped > feetNormal + margin)      wantLeft = true;
+        else if (feetNormal > feetFlipped + margin) wantLeft = false;
+    }
+    else if (w.mvx < -0.3f) wantLeft = true;     // en plein vide : tête vers l'avant
+    else if (w.mvx >  0.3f) wantLeft = false;
+    if (wantLeft != w.faceLeft && w.flipCooldown == 0)
+    {
+        w.faceLeft = wantLeft;
+        w.flipCooldown = 8;
+    }
+
+    w.moveAngle = w.faceLeft ? std::atan2(-w.mvy, -w.mvx) * RAD2DEG
+                             : std::atan2( w.mvy,  w.mvx) * RAD2DEG;
 }
 
 // ======================= Angle affiché =======================
@@ -480,8 +547,10 @@ inline float floorSlopeAngle(const WorldGrid& world, int x, int y)
 // L'ouvrière touche-t-elle encore de la terre ? (sinon : le sol a été creusé sous elle)
 inline bool hasSupport(const WorldGrid& world, int x, int y)
 {
-    return !isOpenCell(world, x, y + 1) || !isOpenCell(world, x, y - 1)
-        || !isOpenCell(world, x - 1, y) || !isOpenCell(world, x + 1, y);
+    if (!isOpenCell(world, x, y + 1) || !isOpenCell(world, x, y - 1)
+        || !isOpenCell(world, x - 1, y) || !isOpenCell(world, x + 1, y)) return true;
+    // Dans une galerie étroite, elle tient sur la paroi de fond
+    return isTunnelCell(world, x, y) && wallWithin(world, x, y, NARROW_TUNNEL);
 }
 
 // Répartit les ouvrières entre les chantiers selon leur envergure (à appeler à chaque frame)
@@ -567,8 +636,10 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
     // Poser l'ouvrière à l'endroit sur le sol
     auto standUp = [&]()
     {
-        w.o.gx = 0;  w.o.gy = 1;
-        w.o.fy = 0;  if (w.o.fx == 0) w.o.fx = 1;
+        if (w.backWall) w.o.fx = w.faceLeft ? -1 : 1;   // garder le sens affiché
+        else if (w.o.fx == 0) w.o.fx = 1;
+        w.o.gx = 0;  w.o.gy = 1;  w.o.fy = 0;
+        w.backWall = false;
     };
 
     // Aller vers la source de nourriture connue la plus proche
@@ -679,6 +750,11 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
     if (w.forage == ForageState::Exploring)
     {
         w.forageTimer += dt;
+        if (w.o.gy == 1)   // sur le sol de la surface : la zone explorée s'agrandit
+        {
+            colony.exploredMinX = std::min(colony.exploredMinX, w.x);
+            colony.exploredMaxX = std::max(colony.exploredMaxX, w.x);
+        }
         for (FoodSource& f : foods)
             if (!f.discovered && f.amount > 0
                 && std::abs(f.x - w.x) <= DISCOVER_RANGE && std::abs(f.y - w.y) <= DISCOVER_RANGE / 2)
@@ -717,7 +793,7 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
 
     // --- Promenade : demi-tour aléatoire (au repos, ou en exploration) ---
     if (!w.hasTarget && !w.goingHome
-        && (w.forage == ForageState::None || w.forage == ForageState::Exploring))
+        && w.forage == ForageState::None)   // en exploration, elle file droit vers l'inconnu
     {
         w.turnTimer -= dt;
         if (w.turnTimer <= 0.0f)
@@ -786,8 +862,13 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
                 w.forage      = ForageState::Exploring;
                 w.forageTimer = 0.0f;
                 w.canClimb    = false;
-                w.turnTimer   = (float)GetRandomValue(60, 140) / 10.0f;
                 standUp();
+                // Partir vers le bord le plus proche de la zone déjà explorée
+                if (colony.exploredMinX == INT_MAX) colony.exploredMinX = colony.exploredMaxX = w.x;
+                int toLeft  = w.x - colony.exploredMinX;
+                int toRight = colony.exploredMaxX - w.x;
+                w.o.fx = (toLeft < toRight) ? -1 : 1;
+                if (toLeft == toRight) w.o.fx = (GetRandomValue(0, 1) == 0) ? -1 : 1;
             }
             else if (w.forage == ForageState::GoingToFood)   // arrivée : détacher une portion
             {
@@ -811,15 +892,24 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
         }
         else
         {
-            stepWorker(w, world);
+            if (w.canClimb && w.forage == ForageState::None)
+            {
+                // Elle attend un front libre sur son chantier : elle reste sur place
+            }
+            else
+            {
+                if (w.backWall && w.o.gy == 1) w.o.fx = w.faceLeft ? -1 : 1;   // garder le sens affiché
+                w.backWall = false;
+                stepWorker(w, world);
+            }
         }
         w.progress -= 1.0f;
     }
 
     // --- Angle affiché ---
-    float target = (!w.canClimb && w.o.gy == 1)
-                 ? floorSlopeAngle(world, w.x, w.y)
-                 : surfaceAngle(world, w.x, w.y, w.angle);
+    float target = w.backWall                       ? w.moveAngle                         // paroi de fond
+                 : (!w.canClimb && w.o.gy == 1)    ? floorSlopeAngle(world, w.x, w.y)    // promenade
+                 :                                   surfaceAngle(world, w.x, w.y, w.angle);
     float diff = target - w.angle;
     while (diff >  180.0f) diff -= 360.0f;
     while (diff < -180.0f) diff += 360.0f;
@@ -834,7 +924,7 @@ inline void drawWorker(const Worker& w, int camX, int camY, float light)
     const Texture2D& tex = workerTexture();
 
     // Sens de la fourmi : f x g = +1 (comme le sprite) ou -1 (retourné)
-    bool flip = (w.o.fx * w.o.gy - w.o.fy * w.o.gx) < 0;
+    bool flip = w.backWall ? w.faceLeft : (w.o.fx * w.o.gy - w.o.fy * w.o.gx) < 0;
 
     Rectangle src{ 0, 0, flip ? -(float)tex.width : (float)tex.width, (float)tex.height };
     Rectangle dst{ w.x - camX + 0.5f, w.y - camY + 0.5f, (float)tex.width, (float)tex.height };

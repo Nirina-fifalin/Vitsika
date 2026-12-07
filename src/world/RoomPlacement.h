@@ -9,6 +9,8 @@ struct PlacedRoom
     RoomType type;
     int      originX;   // coin haut-gauche, en cellules
     int      originY;
+    int      site  = 0;       // numéro de chantier (0 = déjà creusée)
+    bool     built = false;   // chantier terminé ?
 };
 
 // Vérifie si une salle peut être posée avec son coin haut-gauche en (originX, originY)
