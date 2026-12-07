@@ -48,13 +48,13 @@ inline bool canPlaceRoom(const WorldGrid& world, const RoomTemplate& room,
 
 // Marque toutes les cellules de la salle comme "à creuser"
 inline void placeRoom(WorldGrid& world, const RoomTemplate& room,
-    int originX, int originY)
+    int originX, int originY, uint8_t site = 1)
 {
     for (int ry = 0; ry < room.height(); ++ry)
         for (int rx = 0; rx < room.width(); ++rx)
         {
             if (room.shape[ry][rx] == '.') continue;
-            world.at(originX + rx, originY + ry).digOrder = 1;
+            world.at(originX + rx, originY + ry).digOrder = site;   // numéro du chantier
         }
 }
 

@@ -1,6 +1,8 @@
 #pragma once
 #include "raylib.h"
 #include <algorithm>
+#include <array>
+#include <climits>
 #include <cmath>
 #include <cstdlib>
 #include <queue>
@@ -41,12 +43,18 @@ struct Worker
     int    homeX = 0;                 // point de repos dans le nid (sol de la loge)
     int    homeY = 0;
     bool   goingHome = false;         // en train de rentrer au nid ?
+
+    // Chantier
+    int    site = 0;                  // chantier auquel elle est affectée (0 = aucun)
 };
 
 constexpr float WORKER_SPEED = 12.0f;   // pas par seconde
 constexpr int   DIG_REACH = 5;
 constexpr int   RANK_SLACK = 6;       // on creuse jusqu'à 6 rangs au-delà de la vague
-constexpr int   CLAIM_DIST = 3;       // deux ouvrières ne visent pas des cellules si proches       // portée des mandibules (cellules)
+constexpr int   CLAIM_DIST = 3;       // deux ouvrières ne visent pas des cellules si proches
+constexpr int   BITE_RADIUS = 1;      // une bouchée = la cible + les cellules prévues autour (3x3)
+constexpr float BITE_TIME   = 2.0f;   // une bouchée prend 2 fois le temps d'une cellule
+constexpr float DIG_SPEED   = 1.0f;   // multiplicateur (évolution « Excavation rapide » : 1.35)
 
 inline Worker makeWorker(int x, int y, int dir, float turnTimer)
 {
@@ -197,16 +205,18 @@ inline void stepWorker(Worker& w, const WorldGrid& world)
 // Remplit (tx, ty) = cellule à creuser, et path = chemin jusqu'à la place de travail.
 inline bool findDigJob(const WorldGrid& world, int sx, int sy,
     int& tx, int& ty, std::vector<int>& path,
-    const DigPlan& plan, const Worker& self, const std::vector<Worker>& all)
+    const DigPlan& plan, const Worker& self, const std::vector<Worker>& all,
+    int site)   // chantier visé (0 = n'importe lequel)
 {
-    if (!plan.hasWork()) return false;
-    const int maxRank = plan.minFrontRank + RANK_SLACK;
-
-    // Front acceptable : dans la vague actuelle, et pas déjà visé par une autre ouvrière
+    // Front acceptable : du bon chantier, dans sa vague actuelle,
+    // et pas déjà visé par une autre ouvrière
     auto acceptable = [&](int fx, int fy) -> bool
     {
         if (!isDigFront(world, fx, fy)) return false;
-        if (plan.rankOf(fy * world.width() + fx) > maxRank) return false;
+        int s = world.at(fx, fy).digOrder;
+        if (site != 0 && s != site) return false;
+        if (plan.minFrontRank[s] == INT_MAX) return false;
+        if (plan.rankOf(fy * world.width() + fx) > plan.minFrontRank[s] + RANK_SLACK) return false;
         for (const Worker& o : all)
             if (&o != &self && o.hasTarget
                 && std::abs(o.targetX - fx) <= CLAIM_DIST && std::abs(o.targetY - fy) <= CLAIM_DIST)
@@ -404,13 +414,54 @@ inline bool hasSupport(const WorldGrid& world, int x, int y)
         || !isOpenCell(world, x - 1, y) || !isOpenCell(world, x + 1, y);
 }
 
+// Répartit les ouvrières entre les chantiers selon leur envergure (à appeler à chaque frame)
+inline void assignSites(std::vector<Worker>& workers, const DigPlan& plan)
+{
+    std::array<int, MAX_SITES> assigned{};
+
+    // 1. Chantier terminé : l'ouvrière redevient libre
+    for (Worker& w : workers)
+    {
+        if (w.site != 0 && plan.remaining[w.site] == 0) w.site = 0;
+        if (w.site != 0) ++assigned[w.site];
+    }
+
+    // 2. Chantier sur-doté (il rétrécit en avançant) : libérer le surplus
+    for (Worker& w : workers)
+        if (w.site != 0 && assigned[w.site] > plan.need(w.site) && !w.hasTarget)
+        {
+            --assigned[w.site];
+            w.site = 0;
+        }
+
+    // 3. Ouvrières libres : rejoindre le chantier à qui il manque le plus de monde
+    for (Worker& w : workers)
+    {
+        if (w.site != 0) continue;
+        int best = 0, bestScore = INT_MIN;
+        for (int s = 1; s < MAX_SITES; ++s)
+        {
+            if (plan.remaining[s] == 0) continue;
+            int missing = plan.need(s) - assigned[s];                // manque d'ouvrières
+            int score   = missing * 100000 + plan.remaining[s] / (assigned[s] + 1);
+            if (score > bestScore) { bestScore = score; best = s; }
+        }
+        if (best != 0) { w.site = best; ++assigned[best]; }
+    }
+}
+
 inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>& dugCells,
                          const DigPlan& plan, const std::vector<Worker>& all)
 {
     // Chercher un front de taille depuis la position actuelle
     auto acquireJob = [&]() -> bool
     {
-        if (!findDigJob(world, w.x, w.y, w.targetX, w.targetY, w.path, plan, w, all)) return false;
+        // D'abord son propre chantier ; s'il est bloqué, aider ailleurs (sans changer d'affectation)
+        bool found = w.site != 0
+                  && findDigJob(world, w.x, w.y, w.targetX, w.targetY, w.path, plan, w, all, w.site);
+        if (!found && (w.site == 0 || plan.minFrontRank[w.site] == INT_MAX))
+            found = findDigJob(world, w.x, w.y, w.targetX, w.targetY, w.path, plan, w, all, 0);
+        if (!found) return false;
         w.hasTarget = true;
         w.goingHome = false;    // le travail passe avant le retour au nid
         w.pathPos   = 0;
@@ -464,15 +515,24 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
     if (w.hasTarget && w.pathPos >= w.path.size())
     {
         Cell& cell = world.at(w.targetX, w.targetY);
-        float needed = digCostOf(cell.type) * 0.012f;   // terre meuble : 0,12 s
+        // Une bouchée : plus longue qu'une cellule seule, mais enlève jusqu'à 9 cellules
+        float needed = digCostOf(cell.type) * 0.012f * BITE_TIME / DIG_SPEED;
         w.digTimer += dt;
 
         if (w.digTimer >= needed)
         {
-            cell.wall     = cell.type;            // la paroi de fond garde la matière
-            cell.type     = CellType::TunnelAir;
-            cell.digOrder = 0;
-            dugCells.push_back(w.targetY * world.width() + w.targetX);
+            for (int oy = -BITE_RADIUS; oy <= BITE_RADIUS; ++oy)
+                for (int ox = -BITE_RADIUS; ox <= BITE_RADIUS; ++ox)
+                {
+                    int bx = w.targetX + ox, by = w.targetY + oy;
+                    if (!world.inBounds(bx, by)) continue;
+                    Cell& b = world.at(bx, by);
+                    if (b.digOrder == 0 || !isDiggable(b.type)) continue;   // seulement le plan
+                    b.wall     = b.type;            // la paroi de fond garde la matière
+                    b.type     = CellType::TunnelAir;
+                    b.digOrder = 0;
+                    dugCells.push_back(by * world.width() + bx);
+                }
 
             w.hasTarget = false;
             w.path.clear();

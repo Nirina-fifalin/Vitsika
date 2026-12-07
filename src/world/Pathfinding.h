@@ -7,7 +7,7 @@
 #include "world/WorldGrid.h"
 
 constexpr int PATH_BLOCK = 3;   // taille d'un bloc de la grille simplifiée
-constexpr int CORRIDOR_RADIUS = 4;   // couloir de 2*4+1 = 9 cellules de large
+constexpr int CORRIDOR_RADIUS = 3;   // couloir de 2*3+1 = 7 cellules de large
 
 // Cellule où un couloir peut se raccorder au réseau de la colonie.
 // Le ciel n'en fait PAS partie : seule l'Entrée s'ouvre sur la surface.
@@ -109,7 +109,7 @@ inline std::vector<int> findCorridor(const WorldGrid& world, int startX, int sta
 }
 
 // Marque le couloir à creuser : carré de 9x9 autour de chaque point du chemin
-inline void markCorridor(WorldGrid& world, const std::vector<int>& path)
+inline void markCorridor(WorldGrid& world, const std::vector<int>& path, uint8_t site = 1)
 {
     const int W = world.width();
     for (int idx : path)
@@ -123,7 +123,7 @@ inline void markCorridor(WorldGrid& world, const std::vector<int>& path)
                 int cy = y + oy;
                 if (!world.inBounds(cx, cy)) continue;
                 Cell& c = world.at(cx, cy);
-                if (isDiggable(c.type)) c.digOrder = 1;
+                if (isDiggable(c.type) && c.digOrder == 0) c.digOrder = site;   // déjà prévue : on la laisse à son chantier
             }
     }
 }

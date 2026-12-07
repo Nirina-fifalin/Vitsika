@@ -1,6 +1,7 @@
 #include "raylib.h"
 #include <algorithm>
 #include <climits>
+#include <string>
 #include <vector>
 #include "world/WorldGrid.h"
 #include "world/WorldGenerator.h"
@@ -132,12 +133,13 @@ int main()
 
         // --- Ouvrières : déplacement et creusement ---
         dugCells.clear();
+        assignSites(workers, plan);   // répartir les ouvrières entre les chantiers
         for (Worker& w : workers) updateWorker(w, world, dt, dugCells, plan, workers);
 
         // Le terrain a changé : mettre à jour la zone concernée (+ portée de la lumière)
         if (!dugCells.empty())
         {
-            plan.updateMinFront(world);   // la vague avance
+            plan.updateStats(world);      // la vague avance, les chantiers se vident
             int minX = INT_MAX, minY = INT_MAX, maxX = INT_MIN, maxY = INT_MIN;
             for (int idx : dugCells)
             {
@@ -236,8 +238,9 @@ int main()
         if (selectedRoom >= 0 && placementOk && !pathPending && IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
         {
             const RoomTemplate& room = roomTemplates()[selectedRoom];
-            placeRoom(world, room, originCellX, originCellY);
-            markCorridor(world, previewPath);
+            int site = plan.newSiteId();    // chaque bâtiment = un chantier
+            placeRoom(world, room, originCellX, originCellY, (uint8_t)site);
+            markCorridor(world, previewPath, (uint8_t)site);
             plan.recompute(world);          // nouvel ordre de creusement
             rooms.push_back({ room.type, originCellX, originCellY });
             // Rectangle englobant la salle et son couloir, élargi de 2 cellules
@@ -280,8 +283,12 @@ int main()
             if (!w.hasTarget) continue;
             int ax = w.x - (int)camX, ay = w.y - (int)camY - 3;
             int bx = w.targetX - (int)camX, by = w.targetY - (int)camY;
-            DrawLine(ax, ay, bx, by, Color{ 255, 220, 0, 140 });
-            DrawRectangle(bx - 1, by - 1, 3, 3, Color{ 255, 220, 0, 255 });
+            // Une couleur par chantier (debug)
+            static const Color siteColors[4] = { { 255, 220, 0, 255 }, { 80, 230, 255, 255 },
+                                                 { 255, 110, 200, 255 }, { 140, 255, 120, 255 } };
+            Color sc = siteColors[w.site % 4];
+            DrawLine(ax, ay, bx, by, Color{ sc.r, sc.g, sc.b, 140 });
+            DrawRectangle(bx - 1, by - 1, 3, 3, sc);
         }
 
         // Champignon luminescent (dessiné après l'obscurité pour briller dans le noir)
@@ -339,6 +346,19 @@ int main()
         const char* roomName = (selectedRoom >= 0) ? roomTemplates()[selectedRoom].name : "aucune";
         DrawText(TextFormat("Cellule : %d, %d   Zoom : x%d   Salle : %s   Posees : %d",
             cellX, cellY, zoom, roomName, (int)rooms.size()), 10, 10, 20, WHITE);
+        {   // Population et chantiers
+            int idle = 0;
+            for (const Worker& w : workers) if (w.site == 0) ++idle;
+            std::string line = TextFormat("Ouvrieres : %d  (libres : %d)", (int)workers.size(), idle);
+            for (int s = 1; s < MAX_SITES; ++s)
+            {
+                if (plan.remaining[s] == 0) continue;
+                int n = 0;
+                for (const Worker& w : workers) if (w.site == s) ++n;
+                line += TextFormat("   | Chantier %d : %d/%d", s, n, plan.need(s));
+            }
+            DrawText(line.c_str(), 10, GetScreenHeight() - 30, 20, WHITE);
+        }
         if (limitReached)
             DrawText("Limite atteinte pour cette salle", 10, 34, 20, Color{ 255, 120, 120, 255 });
 
