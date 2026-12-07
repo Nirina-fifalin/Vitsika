@@ -722,9 +722,21 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
     {
         auto home = [&](int x, int y) {
             return std::abs(x - w.homeX) <= 4 && std::abs(y - w.homeY) <= 1 && isStandable(world, x, y); };
-        if (bfsPath(world, w.x, w.y, 500, home, w.path))
+        w.searchTimer -= dt;
+        if (w.searchTimer <= 0.0f)
         {
-            w.forage = ForageState::Returning;  w.pathPos = 0;  w.canClimb = true;
+            w.searchTimer = 1.0f;   // une recherche par seconde au plus (pas à chaque image)
+            if (bfsPath(world, w.x, w.y, 500, home, w.path))
+            {
+                w.forage = ForageState::Returning;  w.pathPos = 0;  w.canClimb = true;
+            }
+            else
+            {
+                // Nid trop loin pour la recherche : marcher vers lui, on réessaiera
+                w.canClimb = false;
+                w.o.fx = (w.homeX < w.x) ? -1 : 1;
+                w.backWall = false;
+            }
         }
     }
 
@@ -816,12 +828,18 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
                     w.pathPos  = 0;
                     w.canClimb = true;
                 }
+                else
+                {
+                    w.canClimb    = false;   // trop loin : elle marche vers le nid
+                    w.o.fx        = (w.homeX < w.x) ? -1 : 1;
+                    w.searchTimer = 1.0f;
+                }
             }
         }
     }
 
     // --- Promenade : demi-tour aléatoire (au repos, ou en exploration) ---
-    if (!w.hasTarget && !w.goingHome
+    if (!w.hasTarget && !w.goingHome && !w.carrying   // une porteuse garde le cap du nid
         && w.forage == ForageState::None)   // en exploration, elle file droit vers l'inconnu
     {
         w.turnTimer -= dt;

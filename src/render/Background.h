@@ -1,5 +1,6 @@
 #pragma once
 #include "raylib.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -24,23 +25,21 @@ inline uint32_t grassHash(int i, uint32_t seed)
     return h ^ (h >> 16);
 }
 
-// Un brin d'herbe : une lame effilée, légèrement courbée, qui ondule au vent
+// Un brin d'herbe façon pixel art : dessiné rangée par rangée, jamais plus fin
+// qu'un pixel (pas de pointe fragmentée), avec un liseré sombre pour le volume
 inline void drawBlade(float baseX, float baseY, float height, float width, float lean, Color c)
 {
-    const int SEG = 5;
-    float px = baseX, py = baseY, pw = width;
-    for (int s = 1; s <= SEG; ++s)
+    const Color dark{ (unsigned char)(c.r * 0.75f), (unsigned char)(c.g * 0.75f), (unsigned char)(c.b * 0.75f), 255 };
+    const int rows = (int)height;
+    for (int k = 0; k < rows; ++k)
     {
-        float t  = (float)s / SEG;
-        float x  = baseX + lean * t * t;          // courbure : la pointe penche plus que la base
-        float y  = baseY - height * t;
-        float w  = width * (1.0f - t);            // s'effile jusqu'à la pointe
-        Vector2 a{ px - pw / 2, py }, b{ px + pw / 2, py };
-        Vector2 d{ x - w / 2, y },   e{ x + w / 2, y };
-        // Ordre des sommets attendu par raylib (sinon le triangle est invisible)
-        DrawTriangle(a, b, e, c);
-        DrawTriangle(a, e, d, c);
-        px = x; py = y; pw = w;
+        float t  = (float)k / rows;
+        float cx = baseX + lean * t * t;                     // courbure : la pointe penche plus
+        int   w  = std::max(1, (int)std::lround(width * (1.0f - t)));
+        int   x0 = (int)std::lround(cx - w / 2.0f);
+        int   y  = (int)baseY - k;
+        DrawRectangle(x0, y, w, 1, c);
+        if (w >= 2) DrawRectangle(x0, y, 1, 1, dark);       // liseré à gauche
     }
 }
 
