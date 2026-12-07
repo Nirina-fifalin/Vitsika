@@ -7,6 +7,7 @@
 #include "world/RoomTemplates.h"
 #include "world/RoomPlacement.h"
 #include "world/Pathfinding.h"
+#include "world/DigPlan.h"
 #include "render/TerrainRenderer.h"
 #include "entities/Queen.h"
 #include "entities/Worker.h"
@@ -83,6 +84,7 @@ int main()
     float stillTime = 0.0f;
     bool  pathPending = false;
     std::vector<int> dugCells;   // cellules creusées pendant la frame
+    DigPlan plan;                // ordre de creusement (par vagues depuis le réseau)
 
     while (!WindowShouldClose())
     {
@@ -130,11 +132,12 @@ int main()
 
         // --- Ouvrières : déplacement et creusement ---
         dugCells.clear();
-        for (Worker& w : workers) updateWorker(w, world, dt, dugCells);
+        for (Worker& w : workers) updateWorker(w, world, dt, dugCells, plan, workers);
 
         // Le terrain a changé : mettre à jour la zone concernée (+ portée de la lumière)
         if (!dugCells.empty())
         {
+            plan.updateMinFront(world);   // la vague avance
             int minX = INT_MAX, minY = INT_MAX, maxX = INT_MIN, maxY = INT_MIN;
             for (int idx : dugCells)
             {
@@ -235,6 +238,7 @@ int main()
             const RoomTemplate& room = roomTemplates()[selectedRoom];
             placeRoom(world, room, originCellX, originCellY);
             markCorridor(world, previewPath);
+            plan.recompute(world);          // nouvel ordre de creusement
             rooms.push_back({ room.type, originCellX, originCellY });
             // Rectangle englobant la salle et son couloir, élargi de 2 cellules
             int minX = originCellX - 2;

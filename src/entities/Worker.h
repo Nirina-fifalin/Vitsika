@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 #include "world/WorldGrid.h"
+#include "world/DigPlan.h"
 #include "entities/Queen.h"   // pour spriteColor (même code couleur)
 
 // Orientation logique : f = direction d'avance, g = côté de la surface (les pattes)
@@ -43,7 +44,9 @@ struct Worker
 };
 
 constexpr float WORKER_SPEED = 12.0f;   // pas par seconde
-constexpr int   DIG_REACH = 5;       // portée des mandibules (cellules)
+constexpr int   DIG_REACH = 5;
+constexpr int   RANK_SLACK = 6;       // on creuse jusqu'à 6 rangs au-delà de la vague
+constexpr int   CLAIM_DIST = 3;       // deux ouvrières ne visent pas des cellules si proches       // portée des mandibules (cellules)
 
 inline Worker makeWorker(int x, int y, int dir, float turnTimer)
 {
@@ -113,14 +116,6 @@ inline bool isStandable(const WorldGrid& world, int x, int y)
     return isOpenCell(world, x, y) && !isOpenCell(world, x, y + 1);
 }
 
-// Galerie souterraine (pas le ciel)
-inline bool isTunnelCell(const WorldGrid& world, int x, int y)
-{
-    if (!world.inBounds(x, y)) return false;
-    CellType t = world.at(x, y).type;
-    return t == CellType::TunnelAir || t == CellType::Cave;
-}
-
 // Praticable pendant une tâche : galerie qui touche de la terre de n'importe quel côté
 // (sol, murs, et aussi plafond : autorisé uniquement pendant une tâche)
 inline bool isWalkable(const WorldGrid& world, int x, int y)
@@ -130,16 +125,6 @@ inline bool isWalkable(const WorldGrid& world, int x, int y)
         || !isOpenCell(world, x - 1, y)
         || !isOpenCell(world, x + 1, y)
         || !isOpenCell(world, x, y - 1);
-}
-
-// Front de taille : cellule prévue, creusable, qui touche une galerie
-inline bool isDigFront(const WorldGrid& world, int x, int y)
-{
-    if (!world.inBounds(x, y)) return false;
-    const Cell& c = world.at(x, y);
-    if (c.digOrder == 0 || !isDiggable(c.type)) return false;
-    return isTunnelCell(world, x + 1, y) || isTunnelCell(world, x - 1, y)
-        || isTunnelCell(world, x, y + 1) || isTunnelCell(world, x, y - 1);
 }
 
 // ======================= Promenade (sans tâche) =======================
@@ -211,8 +196,24 @@ inline void stepWorker(Worker& w, const WorldGrid& world)
 // S'arrête à la première cellule d'où un front de taille est à portée de mandibules.
 // Remplit (tx, ty) = cellule à creuser, et path = chemin jusqu'à la place de travail.
 inline bool findDigJob(const WorldGrid& world, int sx, int sy,
-    int& tx, int& ty, std::vector<int>& path)
+    int& tx, int& ty, std::vector<int>& path,
+    const DigPlan& plan, const Worker& self, const std::vector<Worker>& all)
 {
+    if (!plan.hasWork()) return false;
+    const int maxRank = plan.minFrontRank + RANK_SLACK;
+
+    // Front acceptable : dans la vague actuelle, et pas déjà visé par une autre ouvrière
+    auto acceptable = [&](int fx, int fy) -> bool
+    {
+        if (!isDigFront(world, fx, fy)) return false;
+        if (plan.rankOf(fy * world.width() + fx) > maxRank) return false;
+        for (const Worker& o : all)
+            if (&o != &self && o.hasTarget
+                && std::abs(o.targetX - fx) <= CLAIM_DIST && std::abs(o.targetY - fy) <= CLAIM_DIST)
+                return false;
+        return true;
+    };
+
     const int R = 200;               // rayon de recherche
     const int S = 2 * R + 1;
     std::vector<int> parent(S * S, -2);   // -2 = pas encore vue, -1 = départ
@@ -235,7 +236,7 @@ inline bool findDigJob(const WorldGrid& world, int sx, int sy,
         // Un front de taille à portée depuis cette cellule ?
         for (int oy = -DIG_REACH; oy <= DIG_REACH; ++oy)
             for (int ox = -DIG_REACH; ox <= DIG_REACH; ++ox)
-                if (isDigFront(world, x + ox, y + oy))
+                if (acceptable(x + ox, y + oy))
                 {
                     tx = x + ox;
                     ty = y + oy;
@@ -396,12 +397,20 @@ inline float floorSlopeAngle(const WorldGrid& world, int x, int y)
 
 // ======================= Mise à jour =======================
 
-inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>& dugCells)
+// L'ouvrière touche-t-elle encore de la terre ? (sinon : le sol a été creusé sous elle)
+inline bool hasSupport(const WorldGrid& world, int x, int y)
+{
+    return !isOpenCell(world, x, y + 1) || !isOpenCell(world, x, y - 1)
+        || !isOpenCell(world, x - 1, y) || !isOpenCell(world, x + 1, y);
+}
+
+inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>& dugCells,
+                         const DigPlan& plan, const std::vector<Worker>& all)
 {
     // Chercher un front de taille depuis la position actuelle
     auto acquireJob = [&]() -> bool
     {
-        if (!findDigJob(world, w.x, w.y, w.targetX, w.targetY, w.path)) return false;
+        if (!findDigJob(world, w.x, w.y, w.targetX, w.targetY, w.path, plan, w, all)) return false;
         w.hasTarget = true;
         w.goingHome = false;    // le travail passe avant le retour au nid
         w.pathPos   = 0;
@@ -437,7 +446,7 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
     {
         w.hasTarget = false;
         w.path.clear();
-        if (!acquireJob()) goHome();
+        if (!acquireJob() && !plan.hasWork()) goHome();
     }
 
     // --- Sans travail : chercher de temps en temps ---
@@ -447,7 +456,7 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
         if (w.searchTimer <= 0.0f)
         {
             w.searchTimer = 0.5f;
-            if (!acquireJob()) goHome();
+            if (!acquireJob() && !plan.hasWork()) goHome();
         }
     }
 
@@ -468,7 +477,7 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
             w.hasTarget = false;
             w.path.clear();
             w.digTimer  = 0.0f;
-            if (!acquireJob()) goHome();          // enchaîner, sinon rentrer
+            if (!acquireJob() && !plan.hasWork()) goHome();          // enchaîner, sinon rentrer
         }
     }
 
@@ -488,6 +497,21 @@ inline void updateWorker(Worker& w, WorldGrid& world, float dt, std::vector<int>
     w.progress += WORKER_SPEED * dt;
     while (w.progress >= 1.0f)
     {
+        // Plus rien sous les pattes (une autre ouvrière a creusé son appui) : chute
+        if (!hasSupport(world, w.x, w.y))
+        {
+            for (int i = 0; i < 2 && isOpenCell(world, w.x, w.y + 1); ++i) w.y += 1;
+            if (!isOpenCell(world, w.x, w.y + 1))   // posée : à l'endroit, et on refait ses plans
+            {
+                w.o.gx = 0;  w.o.gy = 1;
+                w.o.fy = 0;  if (w.o.fx == 0) w.o.fx = 1;
+                w.hasTarget = false;  w.goingHome = false;
+                w.path.clear();       w.searchTimer = 0.0f;
+            }
+            w.progress -= 1.0f;
+            continue;
+        }
+
         if (w.hasTarget)
         {
             if (w.pathPos < w.path.size()) followPathStep(w, world);
